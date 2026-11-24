@@ -36,10 +36,10 @@ from mneme.mneme_logging import logger
 from mneme.mneme_types import ExperimentConfiguration, ExperimentResult, dim3
 from mneme.state_loader import add_buffer_size_arg
 from mneme.pass_plugins import add_pass_plugin_args
-from mneme.profile import init_profiler
 from mneme.proteus import jit
 from mneme.recorded_execution import RecordedExecution
 from mneme.replay_executor import BaseExecutor, noop_verifies_warning
+from mneme.replay_runs import default_run_chain
 from mneme.utils import MnemeEncoder
 
 VERIFICATION_FAILED_EXIT_CODE = 3
@@ -793,9 +793,6 @@ class Replay(BaseExecutor):
         parser.set_defaults(func=Replay.run)
 
     def __init__(self, *args, **kwargs):
-        # NOTE: We need to instantiate the profiler here so
-        # that upcoming calls are going to be robust
-        init_profiler()
         self.grid_dim_x = kwargs.pop("grid_dim_x", None)
         self.grid_dim_y = kwargs.pop("grid_dim_y", None)
         self.grid_dim_z = kwargs.pop("grid_dim_z", None)
@@ -815,6 +812,11 @@ class Replay(BaseExecutor):
 
         self.output_ll = kwargs.pop("output_ll", None)
         self.ir = kwargs.pop("ir", None)
+        kwargs["run_chain"] = default_run_chain(
+            iterations=kwargs.pop("iterations", 3),
+            warmup=kwargs.pop("warmup", 2),
+            short_circuit=kwargs.pop("short_circuit", False),
+        )
 
         super().__init__(*args, **kwargs)
         self._db = None
@@ -919,14 +921,6 @@ class Replay(BaseExecutor):
             )
         return ir
 
-    def execute(self, config, ir_module, clone=False, orig=""):
-        result = ExperimentResult()
-        generated_ir = super()._execute(result, config, ir_module)
-        if self.output_ll is not None:
-            with open(self.output_ll, "w") as fd:
-                fd.write(str(generated_ir))
-        return result
-
     @staticmethod
     def run(args, verbosity):
         kwargs = vars(args)
@@ -952,10 +946,12 @@ class Replay(BaseExecutor):
             if executor.noop_verifies:
                 print(noop_verifies_warning(executor.record_id), file=sys.stderr)
             exp = executor.get_mneme_config(executor.passes)
-            res = executor.execute(
-                exp,
-                root_ir.clone(),
-                True,
+            outcome = executor.execute(exp, root_ir.clone())
+            if executor.output_ll is not None:
+                with open(executor.output_ll, "w") as fd:
+                    fd.write(str(outcome.last_artifact.ir_module))
+            res = ExperimentResult(
+                outcome.results.values(), executed=outcome.executed_every_run
             )
             out = {"Replay-config": exp.to_dict(), "Result": res.to_dict()}
             print(
