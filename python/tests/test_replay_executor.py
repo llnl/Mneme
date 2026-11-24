@@ -9,6 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 import pytest
 
+from mneme import replay_runs
+from mneme.mneme_types import BuildStats
+from mneme.replay_runs import BuildArtifact, TimingRun, VerificationRun
+
 
 MODULE_PATH = "mneme.replay_executor"
 
@@ -125,6 +129,22 @@ class FakeDeviceModule:
         return self._device_func
 
 
+class FakeGpuKernelTimer:
+    """Stands in for GpuKernelTimer: one fake measurement per launch."""
+
+    def __init__(self, kernel_name, launches):
+        self.kernel_name = kernel_name
+        self.launches = launches
+        self.measurements = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.measurements = list(range(self.launches))
+        return False
+
+
 class FakeRecordedExecution:
     def __init__(self, kernel_descr=None, kernel_instances=None):
         self.kernel_instances = (
@@ -151,36 +171,20 @@ class FakeRecordedExecution:
 
 
 # --------------------------
-# Helper: import module with patched decorators
+# Helper: import module with the current tracing state
 # --------------------------
 
 
-def _reload_with_identity_decorators(monkeypatch):
+def _reload_executor_module(monkeypatch):
     """
-    cond_time/cond_gpu_time are decorators imported into the module namespace at import time.
-    For testability we reload the module after patching mneme.utils.cond_time/cond_gpu_time
-    to identity decorators.
+    tracing.traced decorators are applied at import time, so the module is
+    reloaded after a test enables tracing. The profiler is stubbed because
+    executors prepare their run chain's process on construction.
     """
-    # Patch mneme.utils BEFORE importing replay_executor
-    utils_mod = importlib.import_module("mneme.utils")
-
-    def identity_decorator(_field):
-        def deco(fn):
-            # Accept and ignore 'profile' kwarg; BaseExecutor._build passes it.
-            def wrapper(*args, **kwargs):
-                kwargs.pop("profile", None)
-                return fn(*args, **kwargs)
-
-            return wrapper
-
-        return deco
-
-    monkeypatch.setattr(utils_mod, "cond_time", identity_decorator, raising=True)
-    monkeypatch.setattr(utils_mod, "cond_gpu_time", identity_decorator, raising=True)
-
-    # Now reload target module so the decorators wrap with the identity versions.
     mod = importlib.import_module(MODULE_PATH)
     mod = importlib.reload(mod)
+    monkeypatch.setattr(replay_runs, "init_profiler", lambda: None, raising=True)
+    monkeypatch.setattr(replay_runs, "GpuKernelTimer", FakeGpuKernelTimer, raising=True)
     monkeypatch.setattr(mod.jit, "register_pass_plugin", lambda path: None, raising=True)
     monkeypatch.setattr(mod.jit, "check_pass_plugin", lambda path: None, raising=True)
     return mod
@@ -235,7 +239,7 @@ def test_trace_pipeline_covers_stages_and_preserves_execution(
     """make sure tracing properly capturs the expected stages"""
 
     events, flushes = _capture_tracing(monkeypatch)
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     class Snapshot(FakeSnapshot):
         def __eq__(self, other):
@@ -255,26 +259,30 @@ def test_trace_pipeline_covers_stages_and_preserves_execution(
     monkeypatch.setattr(mod.jit, "codegen_object", codegen)
     function = FakeDeviceFunction()
     monkeypatch.setattr(
-        mod.DeviceModule, "from_MemBuffer",
+        replay_runs.DeviceModule, "from_MemBuffer",
         lambda _: FakeDeviceModule(device_func=function),
     )
-    executor = mod.BaseExecutor(record_db=record_db, record_id="rid", iterations=3)
+    executor = mod.BaseExecutor(
+        record_db=record_db,
+        record_id="rid",
+        run_chain=replay_runs.default_run_chain(iterations=3),
+    )
     executor.link_ir()
     with executor:
-        result = mod.ExperimentResult()
         config = mod.ExperimentConfiguration()
-        executor._execute(result, config, mod.parse_assembly(""))
+        outcome = executor.execute(config, mod.parse_assembly(""))
 
-    assert result.verified is verified
-    assert result.executed
+    assert outcome.results["verification"].verified is verified
+    assert outcome.executed_every_run
     assert calls == ["default<O3>", "codegen"]
     assert [call[-1] for call in function.profile_calls] == [1, 5]
     names = {event["name"] for event in events}
     assert {
         "metadata.load", "metadata.record", "snapshot.prologue.open",
         "snapshot.epilogue.open", "verify.noop", "ir.link", "ir.clone",
-        "ir.preprocess", "ir.optimize", "ir.codegen", "execution.verification",
-        "execution.tracked", "verify.compare", "snapshot.cleanup", "experiment",
+        "ir.preprocess", "ir.purge_autoinit", "ir.optimize", "ir.codegen",
+        "execution.verification",
+        "execution.timing", "verify.compare", "snapshot.cleanup", "experiment",
     } <= names
     for name in ("metadata.load", "metadata.record"):
         metadata, = [event for event in events if event["name"] == name]
@@ -284,6 +292,8 @@ def test_trace_pipeline_covers_stages_and_preserves_execution(
     assert experiment["args"]["configuration"] == config.to_dict()
     comparison, = [e for e in events if e["name"] == "verify.compare"]
     assert comparison["args"]["verified"] is verified
+    timing, = [e for e in events if e["name"] == "execution.timing"]
+    assert timing["args"] == {"iterations": 3, "warmup": 2}
     assert len(flushes) >= 5
 
 
@@ -291,7 +301,7 @@ def test_trace_flushes_when_an_executor_stage_raises(monkeypatch):
     """make sure trace files are still flushed after an exception"""
 
     events, flushes = _capture_tracing(monkeypatch)
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
     _patch_executor_init_dependencies(
         monkeypatch, mod, FakeRecordedExecution(FakeKernelDescr())
     )
@@ -302,11 +312,9 @@ def test_trace_flushes_when_an_executor_stage_raises(monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("build failed")
 
-    monkeypatch.setattr(executor, "_build", fail)
+    monkeypatch.setattr(executor, "build", fail)
     with pytest.raises(RuntimeError, match="build failed"):
-        executor._execute(
-            mod.ExperimentResult(), mod.ExperimentConfiguration(), mod.parse_assembly("")
-        )
+        executor.execute(mod.ExperimentConfiguration(), mod.parse_assembly(""))
     experiment, = [e for e in events if e["name"] == "experiment"]
     assert experiment["args"]["error"] == "RuntimeError"
     assert flushes == [len(events)]
@@ -314,12 +322,18 @@ def test_trace_flushes_when_an_executor_stage_raises(monkeypatch):
 
 
 def test_baseexecutor_init_sets_gpu_affinity_and_loads_records(monkeypatch):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     calls = {"set_device": [], "get_arch": 0, "get_count": 0, "from_json": []}
+    device_calls = []
 
     def fake_set_device(d):
         calls["set_device"].append(d)
+        device_calls.append("set_device")
+
+    monkeypatch.setattr(
+        replay_runs, "init_profiler", lambda: device_calls.append("init_profiler")
+    )
 
     def fake_get_arch():
         calls["get_arch"] += 1
@@ -343,8 +357,9 @@ def test_baseexecutor_init_sets_gpu_affinity_and_loads_records(monkeypatch):
         mod.RecordedExecution, "from_json", staticmethod(fake_from_json), raising=True
     )
 
+    run_chain = replay_runs.default_run_chain(iterations=5)
     ex = mod.BaseExecutor(
-        record_db="db.json", record_id="rid", device_id=3, iterations=5
+        record_db="db.json", record_id="rid", device_id=3, run_chain=run_chain
     )
 
     assert ex.records is rec
@@ -354,11 +369,12 @@ def test_baseexecutor_init_sets_gpu_affinity_and_loads_records(monkeypatch):
     assert ex.num_devices == 8
     assert calls["set_device"] == [3]
     assert calls["from_json"] == ["db.json"]
-    assert ex._iterations == 5
+    assert ex.run_chain is run_chain
+    assert device_calls == ["init_profiler", "set_device"]
 
 
 def test_baseexecutor_infers_single_record_id(monkeypatch):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     kernel = FakeKernelDescr()
     rec = FakeRecordedExecution(kernel_instances={"only-rid": kernel})
@@ -377,7 +393,7 @@ def test_baseexecutor_infers_single_record_id(monkeypatch):
 def test_baseexecutor_rejects_ambiguous_record_id(
     monkeypatch, record_ids, expected_count
 ):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     kernel_instances = {record_id: FakeKernelDescr() for record_id in record_ids}
     rec = FakeRecordedExecution(kernel_instances=kernel_instances)
@@ -399,7 +415,7 @@ def test_baseexecutor_rejects_ambiguous_record_id(
 
 
 def test_baseexecutor_uses_explicit_record_id_with_multiple_instances(monkeypatch):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     first = FakeKernelDescr(kernel_name="first")
     selected = FakeKernelDescr(kernel_name="selected")
@@ -418,7 +434,7 @@ def test_baseexecutor_uses_explicit_record_id_with_multiple_instances(monkeypatc
 def test_open_close_context_manager_opens_and_closes_resources(
     monkeypatch, noop_verifies
 ):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     kernel = FakeKernelDescr(
         prologue=FakeSnapshot(state="P", noop_verifies=noop_verifies),
@@ -446,7 +462,7 @@ def test_open_close_context_manager_opens_and_closes_resources(
 
 
 def test_link_ir_forwards_prune_and_internalize(monkeypatch):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     kernel = FakeKernelDescr()
     rec = FakeRecordedExecution(kernel)
@@ -494,7 +510,7 @@ def test_set_new_ir_parses_and_prunes_replacement_ir(
     expected_parser,
     expected_data,
 ):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     kernel = FakeKernelDescr(kernel_name="K")
     rec = FakeRecordedExecution(kernel)
@@ -545,7 +561,7 @@ def test_set_new_ir_parses_and_prunes_replacement_ir(
 
 
 def test_preprocess_ir_calls_jit_hooks_based_on_config(monkeypatch):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     # Setup executor with prologue/epilogue loaded
     pro = FakeSnapshot(state="P", args=[1, 2], num_args=2)
@@ -589,9 +605,8 @@ def test_preprocess_ir_calls_jit_hooks_based_on_config(monkeypatch):
         min_blocks_per_sm=2,
     )
     ir = FakeModule("root")
-    res = mod.ExperimentResult()
 
-    code_hash, out_ir = ex._preprocess_ir(res, cfg, ir)
+    code_hash, out_ir = ex._preprocess_ir(cfg, ir)
     assert out_ir is ir
     assert code_hash == "H0|A|D|L"
     assert [c[0] for c in calls] == ["args", "dims", "lb"]
@@ -599,85 +614,112 @@ def test_preprocess_ir_calls_jit_hooks_based_on_config(monkeypatch):
     ex.close()
 
 
-def test_build_sets_obj_size_when_track_true(monkeypatch):
-    mod = _reload_with_identity_decorators(monkeypatch)
-
+@pytest.mark.parametrize("purge_autoinit", [False, True])
+def test_prepare_and_build_measure_stages_and_obj_size(monkeypatch, purge_autoinit):
+    mod = _reload_executor_module(monkeypatch)
     _patch_executor_init_dependencies(
         monkeypatch, mod, FakeRecordedExecution(FakeKernelDescr())
     )
     ex = mod.BaseExecutor(record_db="x", record_id="rid")
 
-    buffer = FakeMemBuffer(size=999)
-    monkeypatch.setattr(ex, "_optimize", lambda *args, **kwargs: None)
-    monkeypatch.setattr(ex, "_codegen", lambda *args, **kwargs: buffer)
+    spy = {"pre": 0, "opt": 0, "cg": 0}
 
-    res = mod.ExperimentResult()
+    def fake_pre(cfg, ir):
+        spy["pre"] += 1
+        return "H", ir
+
+    def fake_opt(cfg, ir):
+        spy["opt"] += 1
+
+    def fake_cg(cfg, ir):
+        spy["cg"] += 1
+        return FakeMemBuffer(size=999)
+
+    monkeypatch.setattr(ex, "_preprocess_ir", fake_pre, raising=True)
+    monkeypatch.setattr(ex, "_optimize", fake_opt, raising=True)
+    monkeypatch.setattr(ex, "_codegen", fake_cg, raising=True)
+    purge_clock = [3.5, 4.0] if purge_autoinit else []
+    clock = [1.0, 3.0, *purge_clock, 6.0, 10.0, 15.0]
+    monkeypatch.setattr(mod.time, "perf_counter", iter(clock).__next__)
+
     cfg = mod.ExperimentConfiguration()
-    ir = FakeModule("x")
+    ir = mod.parse_assembly("")
 
-    mb = ex._build(res, cfg, ir, track=True)
-    assert mb is buffer
-    assert res.obj_size == buffer.get_size()
-
-    # track=False should not set obj_size
-    res2 = mod.ExperimentResult()
-    ex._build(res2, cfg, ir, track=False)
-    assert res2.obj_size == 0
-
-
-def test_run_records_resource_usage_when_track_true(monkeypatch):
-    mod = _reload_with_identity_decorators(monkeypatch)
-
-    kernel = FakeKernelDescr(kernel_name="K")
-    rec = FakeRecordedExecution(kernel)
-
-    monkeypatch.setattr(
-        mod.RecordedExecution, "from_json", staticmethod(lambda _: rec), raising=True
+    prepared = ex.prepare_ir(cfg, ir, purge_autoinit=purge_autoinit)
+    artifact = ex.build(cfg, prepared)
+    assert prepared.ir_module is not ir
+    assert prepared.purge_changed is False
+    assert artifact.ir_module is prepared.ir_module
+    assert isinstance(artifact.object, FakeMemBuffer)
+    # The purge time counts toward opt_time.
+    assert artifact.stats == BuildStats(
+        preprocess_ir_time=2.0,
+        opt_time=4.5 if purge_autoinit else 4.0,
+        codegen_time=5.0,
+        obj_size=999,
     )
-    monkeypatch.setattr(mod, "set_device", lambda _: None, raising=True)
-    monkeypatch.setattr(mod, "get_device_arch", lambda: "sm", raising=True)
-    monkeypatch.setattr(mod, "get_device_count", lambda: 1, raising=True)
+    assert spy == {"pre": 1, "opt": 1, "cg": 1}
 
-    # Provide prologue/epilogue states expected by _run_kernel
+
+def test_runs_record_resource_usage_and_noop_verifies(monkeypatch):
+    mod = _reload_executor_module(monkeypatch)
+    _patch_executor_init_dependencies(
+        monkeypatch, mod, FakeRecordedExecution(FakeKernelDescr(kernel_name="K"))
+    )
+
+    class Snapshot(FakeSnapshot):
+        def __eq__(self, other):
+            return True
+
     ex = mod.BaseExecutor(record_db="x", record_id="rid")
-    ex._prologue = FakeSnapshot(state="P")
-    ex._epilogue = FakeSnapshot(state="E")
+    ex._prologue = Snapshot(state="P")
+    ex._epilogue = Snapshot(state="E")
+    ex.noop_verifies = True
 
     device_func = FakeDeviceFunction()
-    fake_dev_mod = FakeDeviceModule(device_func=device_func, kernel_name="K")
-
     monkeypatch.setattr(
-        mod.DeviceModule,
+        replay_runs.DeviceModule,
         "from_MemBuffer",
-        staticmethod(lambda mb: fake_dev_mod),
+        staticmethod(lambda mb: FakeDeviceModule(device_func=device_func)),
         raising=True,
     )
 
-    run_kernel_calls = []
+    prepared_purges = []
+    built = []
 
-    def fake_run_kernel(
-        result, config, kernel_name, device_func_in, iterations, **kwargs
-    ):
-        run_kernel_calls.append((kernel_name, iterations, kwargs.get("profile")))
-        # Exercise the DeviceFunction.profile is called by BaseExecutor._run_kernel,
-        # but here we shortcut; BaseExecutor._run uses this method.
+    def fake_prepare_ir(cfg, root_ir, purge_autoinit):
+        prepared_purges.append(purge_autoinit)
+        return replay_runs.PreparedIR(
+            root_ir.clone(), 0.0, purge_changed=purge_autoinit
+        )
 
-    monkeypatch.setattr(ex, "_run_kernel", fake_run_kernel, raising=True)
+    def fake_build(cfg, prepared):
+        built.append(prepared)
+        return BuildArtifact(prepared.ir_module, FakeMemBuffer(), BuildStats(obj_size=999))
 
-    res = mod.ExperimentResult()
-    cfg = mod.ExperimentConfiguration()
-    mb = FakeMemBuffer()
-    prologue = FakeMemStateRef()
-    epilogue = FakeMemStateRef()
+    monkeypatch.setattr(ex, "prepare_ir", fake_prepare_ir, raising=True)
+    monkeypatch.setattr(ex, "build", fake_build, raising=True)
+    experiment = replay_runs.ReplayExperiment(
+        ex, mod.ExperimentConfiguration(), FakeModule()
+    )
 
-    ex.noop_verifies = True
-    ex._run(res, cfg, mb, prologue, epilogue, verify=True, track=True, iterations=7)
+    verification = VerificationRun().execute(experiment)
+    TimingRun(iterations=1, warmup=0).execute(experiment)
+    timing = TimingRun(iterations=5, warmup=2).execute(experiment)
 
-    assert run_kernel_calls == [("K", 7, True)]
-    assert res.noop_verifies is True
-    assert res.reg_usage == device_func.reg_usage
-    assert res.const_mem_usage == device_func.const_mem
-    assert res.local_mem_usage == device_func.local_mem
+    # The purge changed the IR, so each variant is built once per experiment;
+    # the second timing run reuses the purged build.
+    assert prepared_purges == [True, False]
+    assert len(built) == 2
+    assert [call[2:4] for call in device_func.profile_calls] == [("P", "E")] * 3
+    assert [call[-1] for call in device_func.profile_calls] == [1, 1, 7]
+    assert verification.verified is True
+    assert verification.noop_verifies is True
+    assert timing.exec_time == list(range(7))
+    assert timing.build.obj_size == 999
+    assert timing.reg_usage == device_func.reg_usage
+    assert timing.const_mem_usage == device_func.const_mem
+    assert timing.local_mem_usage == device_func.local_mem
 
 
 @pytest.mark.parametrize(
@@ -689,13 +731,18 @@ def test_run_records_resource_usage_when_track_true(monkeypatch):
         pytest.param(False, False, False, id="time-after-failure"),
     ],
 )
-def test_execute_orchestrates_verification_and_tracked_run(
+def test_execute_orchestrates_verification_and_timing_run(
     monkeypatch, has_auto_init, verified, short_circuit
 ):
-    mod = _reload_with_identity_decorators(monkeypatch)
-    _patch_executor_init_dependencies(
-        monkeypatch, mod, FakeRecordedExecution(FakeKernelDescr())
-    )
+    mod = _reload_executor_module(monkeypatch)
+
+    class Snapshot(FakeSnapshot):
+        def __eq__(self, other):
+            return verified
+
+    shared_snap = Snapshot(state="S")
+    kernel = FakeKernelDescr(prologue=shared_snap, epilogue=shared_snap)
+    _patch_executor_init_dependencies(monkeypatch, mod, FakeRecordedExecution(kernel))
 
     # Exercise the native purge on the same annotated IR as the LLVM pass test.
     fixture = Path(__file__).resolve().parents[2] / "tests/pass/purge-autoinit.ll"
@@ -704,47 +751,69 @@ def test_execute_orchestrates_verification_and_tracked_run(
         assert ir.purge_auto_init()
 
     builds = []
-    runs = []
 
     def codegen(module, arch, opt_level):
         buffer = FakeMemBuffer()
         builds.append((module, buffer))
         return buffer
 
-    def fake_run(result, cfg, buffer, prologue, epilogue, verify, track, iterations):
-        if verify:
-            result.verified = verified
-        runs.append((buffer, verify, track, iterations))
+    device_func = FakeDeviceFunction()
+    loaded = []
+
+    def load(buffer):
+        loaded.append(buffer)
+        return FakeDeviceModule(device_func=device_func)
+
+    monkeypatch.setattr(mod.jit, "optimize", lambda *args: None)
+    monkeypatch.setattr(mod.jit, "codegen_object", codegen)
+    monkeypatch.setattr(replay_runs.DeviceModule, "from_MemBuffer", staticmethod(load))
 
     with mod.BaseExecutor(
-        record_db="x", record_id="rid", iterations=3, short_circuit=short_circuit
+        record_db="x",
+        record_id="rid",
+        run_chain=replay_runs.default_run_chain(
+            iterations=3, short_circuit=short_circuit
+        ),
     ) as executor:
-        monkeypatch.setattr(mod.jit, "optimize", lambda *args: None)
-        monkeypatch.setattr(mod.jit, "codegen_object", codegen)
-        monkeypatch.setattr(executor, "_run", fake_run)
-        result = mod.ExperimentResult()
-        out_ir = executor._execute(result, mod.ExperimentConfiguration(), ir)
+        outcome = executor.execute(mod.ExperimentConfiguration(), ir)
 
     timed = verified or not short_circuit
-    assert result.verified is verified
-    assert result.executed is timed
+    assert outcome.results["verification"].verified is verified
+    assert outcome.executed_every_run is timed
+    assert ("timing" in outcome.results) is timed
     assert len(builds) == (2 if has_auto_init and timed else 1)
 
     verification_ir, verification_buffer = builds[0]
     assert ('!"auto-init"' in str(verification_ir)) is has_auto_init
-    expected_runs = [(verification_buffer, True, False, 1)]
+    expected_loads = [verification_buffer]
+    expected_launches = [1]
     if timed:
         timing_ir, timing_buffer = builds[-1]
         assert '!"auto-init"' not in str(timing_ir)
-        assert result.obj_size == timing_buffer.get_size()
-        expected_runs.append((timing_buffer, False, True, 5))
-    assert runs == expected_runs
-    assert out_ir is builds[-1][0]
-    assert out_ir is not ir
+        assert outcome.results["timing"].build.obj_size == timing_buffer.get_size()
+        expected_loads.append(timing_buffer)
+        expected_launches.append(5)
+    assert loaded == expected_loads
+    assert [call[-1] for call in device_func.profile_calls] == expected_launches
+    assert outcome.last_artifact.ir_module is builds[-1][0]
+    assert outcome.last_artifact.ir_module is not ir
+
+
+@pytest.mark.parametrize(
+    "runs, message",
+    [
+        ((), "at least one run"),
+        ((TimingRun(), VerificationRun(), TimingRun(warmup=0)), "repeated: timing"),
+    ],
+    ids=["empty", "repeated-kind"],
+)
+def test_run_chain_rejects_empty_or_repeated_kinds(runs, message):
+    with pytest.raises(ValueError, match=message):
+        replay_runs.RunChain(runs)
 
 
 def test_executor_registers_pass_plugins_after_its_own(monkeypatch, tmp_path):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
     _patch_executor_init_dependencies(
         monkeypatch, mod, FakeRecordedExecution(FakeKernelDescr())
     )
@@ -759,7 +828,7 @@ def test_executor_registers_pass_plugins_after_its_own(monkeypatch, tmp_path):
 
 
 def test_executor_rejects_missing_pass_plugin(monkeypatch, tmp_path):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
     _patch_executor_init_dependencies(
         monkeypatch, mod, FakeRecordedExecution(FakeKernelDescr())
     )
@@ -770,7 +839,7 @@ def test_executor_rejects_missing_pass_plugin(monkeypatch, tmp_path):
 
 
 def test_tuneworker_process_payload_sets_timestamps_and_gpu_id(monkeypatch):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     kernel = FakeKernelDescr()
     rec = FakeRecordedExecution(kernel)
@@ -782,27 +851,20 @@ def test_tuneworker_process_payload_sets_timestamps_and_gpu_id(monkeypatch):
     monkeypatch.setattr(mod, "get_device_arch", lambda: "sm", raising=True)
     monkeypatch.setattr(mod, "get_device_count", lambda: 1, raising=True)
 
-    # Avoid actual profiler init
-    monkeypatch.setattr(mod, "init_profiler", lambda: None, raising=True)
+    worker = mod.TuneWorker(record_db="x", record_id="rid", device_id=2)
 
-    worker = mod.TuneWorker(record_db="x", record_id="rid", device_id=2, iterations=3)
+    # Patch execute to avoid deeper pipeline.
+    def fake_execute(self, cfg, ir_mod):
+        return replay_runs.ChainOutcome({}, True, None)
 
-    # Patch _execute to avoid deeper pipeline; return a module
-    def fake_execute(self, result, cfg, ir_mod):
-        result.executed = True
-        return FakeModule("gen")
+    monkeypatch.setattr(mod.BaseExecutor, "execute", fake_execute, raising=True)
 
-    monkeypatch.setattr(mod.BaseExecutor, "_execute", fake_execute, raising=True)
-
-    res, out_ir = worker.process_payload(
-        FakeModule("root"), mod.ExperimentConfiguration()
-    )
+    res = worker.process_payload(FakeModule("root"), mod.ExperimentConfiguration())
 
     assert res.gpu_id == 2
     assert res.start_time != ""
     assert res.end_time != ""
     assert res.executed is True
-    assert isinstance(out_ir, FakeModule)
 
 
 def test_tuneworker_process_payload_reports_invalid_pipeline(monkeypatch):
@@ -810,7 +872,7 @@ def test_tuneworker_process_payload_reports_invalid_pipeline(monkeypatch):
         "mneme.tuning.session",
         reason="tune tests need optuna",
     ).classify_result
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     kernel = FakeKernelDescr()
     rec = FakeRecordedExecution(kernel)
@@ -821,18 +883,17 @@ def test_tuneworker_process_payload_reports_invalid_pipeline(monkeypatch):
     monkeypatch.setattr(mod, "set_device", lambda _: None, raising=True)
     monkeypatch.setattr(mod, "get_device_arch", lambda: "sm", raising=True)
     monkeypatch.setattr(mod, "get_device_count", lambda: 1, raising=True)
-    monkeypatch.setattr(mod, "init_profiler", lambda: None, raising=True)
 
-    worker = mod.TuneWorker(record_db="x", record_id="rid", device_id=2, iterations=3)
+    worker = mod.TuneWorker(record_db="x", record_id="rid", device_id=2)
 
-    def fake_execute(self, result, cfg, ir_mod):
+    def fake_execute(self, cfg, ir_mod):
         raise mod.jit.InvalidPassPipelineError(
             "Invalid LLVM pass pipeline 'defualt<O3>': unknown pass name 'defualt<O3>'"
         )
 
-    monkeypatch.setattr(mod.BaseExecutor, "_execute", fake_execute, raising=True)
+    monkeypatch.setattr(mod.BaseExecutor, "execute", fake_execute, raising=True)
 
-    res, _ = worker.process_payload(FakeModule("root"), mod.ExperimentConfiguration())
+    res = worker.process_payload(FakeModule("root"), mod.ExperimentConfiguration())
 
     assert res.failed is True
     assert res.executed is False
@@ -843,7 +904,7 @@ def test_tuneworker_process_payload_reports_invalid_pipeline(monkeypatch):
 @pytest.mark.parametrize("short_circuit", [False, True])
 def test_tuneworker_run_process_and_terminate(monkeypatch, tmp_path, short_circuit):
     events, flushes = _capture_tracing(monkeypatch)
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     # Save the real staticmethod BEFORE monkeypatching the class name.
     real_run = mod.TuneWorker.run
@@ -858,22 +919,11 @@ def test_tuneworker_run_process_and_terminate(monkeypatch, tmp_path, short_circu
     pass_plugins = ["/path/libMyPass.so"]
 
     class FakeWorker:
-        def __init__(
-            self,
-            record_db,
-            record_id,
-            device_id,
-            iterations,
-            warmup,
-            short_circuit,
-            pass_plugins,
-        ):
+        def __init__(self, record_db, record_id, device_id, run_chain, pass_plugins):
             self.record_db = record_db
             self.record_id = record_id
             self.device_id = device_id
-            self.iterations = iterations
-            self.warmup = warmup
-            worker_options.append((short_circuit, pass_plugins))
+            worker_options.append((run_chain, pass_plugins))
 
         def link_ir(self):
             return FakeModule("root_ir")
@@ -890,8 +940,7 @@ def test_tuneworker_run_process_and_terminate(monkeypatch, tmp_path, short_circu
 
         def process_payload(self, ir_module, config):
             process_ir_names.append(ir_module.name)
-            res = mod.ExperimentResult(executed=True, verified=True)
-            return res, FakeModule("ir_out")
+            return mod.ExperimentResult(executed=True, verified=True)
 
     # Replace TuneWorker constructor used inside run()
     monkeypatch.setattr(
@@ -920,6 +969,8 @@ def test_tuneworker_run_process_and_terminate(monkeypatch, tmp_path, short_circu
     )
     req_q.put({"payload": "terminate"})
 
+    run_chain = replay_runs.default_run_chain(iterations=3, short_circuit=short_circuit)
+
     # Call the saved real staticmethod
     real_run(
         request_q=req_q,
@@ -927,14 +978,13 @@ def test_tuneworker_run_process_and_terminate(monkeypatch, tmp_path, short_circu
         record_db="db.json",
         record_id="rid",
         device_id=0,
-        iterations=3,
         results_db_dir=str(tmp_path),
         state=state,
-        short_circuit=short_circuit,
+        run_chain=run_chain,
         pass_plugins=pass_plugins,
     )
 
-    assert worker_options == [(short_circuit, pass_plugins)]
+    assert worker_options == [(run_chain, pass_plugins)]
     assert state.set_called == 1
     assert set_ir_calls == ["replacement asm"]
     assert process_ir_names == ["replacement_ir_clone"]
@@ -949,7 +999,7 @@ def test_tuneworker_run_process_and_terminate(monkeypatch, tmp_path, short_circu
 
 
 def test_tuneworker_run_logs_failed_set_ir(monkeypatch, tmp_path):
-    mod = _reload_with_identity_decorators(monkeypatch)
+    mod = _reload_executor_module(monkeypatch)
 
     real_run = mod.TuneWorker.run
 
@@ -962,16 +1012,7 @@ def test_tuneworker_run_logs_failed_set_ir(monkeypatch, tmp_path):
     )
 
     class FakeWorker:
-        def __init__(
-            self,
-            record_db,
-            record_id,
-            device_id,
-            iterations,
-            warmup,
-            short_circuit,
-            pass_plugins,
-        ):
+        def __init__(self, record_db, record_id, device_id, run_chain, pass_plugins):
             self.device_id = device_id
 
         def link_ir(self):
@@ -1011,9 +1052,9 @@ def test_tuneworker_run_logs_failed_set_ir(monkeypatch, tmp_path):
         record_db="db.json",
         record_id="rid",
         device_id=3,
-        iterations=3,
         results_db_dir=str(tmp_path),
         state=state,
+        run_chain=replay_runs.default_run_chain(),
     )
 
     assert state.set_called == 1
