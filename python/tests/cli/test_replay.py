@@ -76,6 +76,29 @@ def test_replay(recorded_execution, noop_verifies, has_amd_gpu, has_nvidia_gpu, 
     assert ("a kernel that does nothing would pass verification" in captured.err) is noop_verifies
 
 
+def test_replay_mismatch_exit_code(build_annotation_test_program, tmp_path, capsys):
+    out_dir = tmp_path / "record_out"
+    binary = build_annotation_test_program["binary"]
+    rc = mneme_main(["record", "--record-db-dir", str(out_dir), "--", str(binary), "1024"])
+    assert rc == 0, "vecAddAnnotations failed under mneme record"
+
+    (record_db,) = out_dir.glob("*.json")
+    record_id = next(iter(json.loads(record_db.read_text())["instances"]))
+
+    # The kernel has no grid-stride loop, so one block leaves most of out unwritten.
+    capsys.readouterr()
+    rc = mneme_main(
+        ["replay", "-rdb", str(record_db), "-rid", record_id, "--grid-dim-x", "1", "default<O0>"]
+    )
+
+    assert rc == 3
+    captured = capsys.readouterr()
+    out = captured.out
+    report, _ = json.JSONDecoder().raw_decode(out[out.index('{\n  "Replay-config"'):])
+    assert report["Result"]["verified"] is False
+    assert "did not match the recording" in captured.err
+
+
 def test_replay_small_allocations(build_small_allocs_program, tmp_path, capsys):
     binary = build_small_allocs_program["binary"]
     out_dir = tmp_path / "record_out"
