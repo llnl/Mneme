@@ -15,7 +15,7 @@ using Mneme’s Python API and an exhaustive sampling strategy.
 You need:
 
 - A valid Mneme recording database file (`<static-hash>.json`)
-- A recorded kernel **instance id** (the *dynamic hash*) present in the database under `instances`
+- A recorded kernel **instance id** (the *dynamic hash*, or `<dynamic-hash>-<n>` for a repeated recording of it) present in the database under `instances`
 - A working Mneme installation (see **[Usage → Install](install.md)**)
 
 ---
@@ -245,7 +245,7 @@ if __name__ == "__main__":
 
 ## How to run
 
-Pick the recording database JSON (<static-hash>.json) and the instance id from its instances map (the dynamic hash)
+Pick the recording database JSON (<static-hash>.json) and the instance id from its instances map (the dynamic hash, or `<dynamic-hash>-<n>` for a repeated recording of it)
 
 Example:
 

@@ -20,6 +20,7 @@ struct KernelRecordingPolicy {
   uint64_t Skip = 0;
   uint64_t Every = 1;
   uint64_t MaxRecords = 4;
+  uint64_t MaxRecordsPerInstance = 1;
 
   bool selects(uint64_t LaunchNumber) const {
     return MaxRecords != 0 && LaunchNumber > Skip &&

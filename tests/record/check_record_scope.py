@@ -80,6 +80,7 @@ def check_case(
         for key in (
             "MNEME_SKIP_RECORDINGS",
             "MNEME_MAX_RECORDINGS",
+            "MNEME_MAX_RECORDINGS_PER_INSTANCE",
             "MNEME_RR_KERNELS",
         )
         if key in env
@@ -137,6 +138,7 @@ def main():
             {
                 "MNEME_SKIP_RECORDINGS": "invalid",
                 "MNEME_MAX_RECORDINGS": "0",
+                "MNEME_MAX_RECORDINGS_PER_INSTANCE": "0",
                 "MNEME_RR_KERNELS": "[",
             },
         ),

@@ -379,8 +379,8 @@ class RecordedExecution:
       - Kernel identity (static hash, name, demangled name)
       - Argument names and specialization availability
       - LLVM IR module file paths required for linking
-      - A mapping of **dynamic hash → KernelInstance**, representing each observed
-        launch instance (grid/block/shared-mem and snapshot paths)
+      - A mapping of **record ID → KernelInstance**, representing each recorded
+        launch (grid/block/shared-mem and snapshot paths)
 
     The class behaves like a mapping over kernel instances and supports JSON
     serialization via :meth:`to_json` / :meth:`from_json`.
@@ -400,7 +400,7 @@ class RecordedExecution:
     specializations : list[bool]
         Per-argument specialization availability flags.
     kernel_instances : dict[str, KernelInstance]
-        Mapping from dynamic hash to recorded launch instance descriptor.
+        Mapping from record ID to recorded launch instance descriptor.
     total_launches : int, optional
         Number of times the kernel was launched during recording, or ``None``
         for records written before launches were counted.
@@ -422,7 +422,12 @@ class RecordedExecution:
         Each :class:`KernelInstance` stores:
 
           - Launch parameters (grid, block, shared memory)
-          - Dynamic hash (the record ID, identifying the launch configuration)
+          - Dynamic hash of the launch configuration
+          - Record ID, the dynamic hash for the configuration's first recorded
+            launch and ``<dynamic hash>-<n>`` for the ``n``-th later one; treat
+            it as opaque and group recordings by ``dynamic_hash``
+          - Index of the recorded launch among the kernel's launches, or
+            ``None`` in older records
           - Available specialization indices (derived from specialization flags)
           - Snapshot file paths for prologue and epilogue
 
@@ -449,12 +454,15 @@ class RecordedExecution:
             occ: int,
             prologue_fn: str,
             epilogue_fn: str,
+            launch_index: Optional[int] = None,
             timed_launches: Optional[int] = None,
             time_ns: Optional[LaunchTimes] = None,
             recorded_launch_time_ns: Optional[int] = None,
+            record_id: Optional[str] = None,
         ):
             self.static_hash = static_hash
             self.dynamic_hash = dynamic_hash
+            self.record_id = dynamic_hash if record_id is None else record_id
             self.kernel_name = kernel_name
             self.args = args
             self.shared_mem = shared_mem
@@ -466,6 +474,7 @@ class RecordedExecution:
                 if v:
                     self.available_specializations.append(i)
             self.occ = occ
+            self.launch_index = launch_index
             self.timed_launches = timed_launches
             self.time_ns = time_ns
             self.recorded_launch_time_ns = recorded_launch_time_ns
@@ -481,7 +490,7 @@ class RecordedExecution:
             )
 
         def __hash__(self):
-            return hash(self.dynamic_hash + self.static_hash)
+            return hash(self.record_id + self.static_hash)
 
         def __str__(self):
             return f"Grid:{self.grid_dim}, BlockDim: {self.block_dim}, Shared Memory {self.shared_mem}"
@@ -505,6 +514,9 @@ class RecordedExecution:
             res["BlockDims"] = self.block_dim.to_dict()
             res["GridDims"] = self.grid_dim.to_dict()
             res["Occurrences"] = self.occ
+            res["DynamicHash"] = self.dynamic_hash
+            if self.launch_index is not None:
+                res["LaunchIndex"] = self.launch_index
             if self.timed_launches is not None:
                 res["TimedLaunches"] = self.timed_launches
             if self.time_ns is not None:
@@ -752,9 +764,10 @@ class RecordedExecution:
             grid_dim = dim3(
                 inst["GridDims"]["x"], inst["GridDims"]["y"], inst["GridDims"]["z"]
             )
+            # Older records lack DynamicHash and key each configuration by it.
             instances[dhash] = cls.KernelInstance(
                 record_db["StaticHash"],
-                dhash,
+                inst.get("DynamicHash", dhash),
                 record_db["KernelName"],
                 inst["Args"],
                 inst["SharedMem"],
@@ -764,11 +777,13 @@ class RecordedExecution:
                 inst["Occurrences"],
                 _resolve(inst["Prologue"]),
                 _resolve(inst["Epilogue"]),
+                launch_index=inst.get("LaunchIndex"),
                 timed_launches=inst.get("TimedLaunches"),
                 time_ns=(
                     LaunchTimes.from_dict(inst["TimeNs"]) if "TimeNs" in inst else None
                 ),
                 recorded_launch_time_ns=inst.get("RecordedLaunchTimeNs"),
+                record_id=dhash,
             )
 
         resolved_modules = [_resolve(m) for m in record_db["Modules"]]

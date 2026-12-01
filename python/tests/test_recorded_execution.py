@@ -474,19 +474,28 @@ def _write_counted_record(tmp_path, instance_fields=None, **fields):
 
 
 def test_recorded_execution_loads_launch_counts(tmp_path):
-    json_path = _write_counted_record(tmp_path, TotalLaunches=7)
+    json_path = _write_counted_record(
+        tmp_path,
+        instance_fields={"LaunchIndex": 5, "DynamicHash": "D"},
+        TotalLaunches=7,
+    )
 
     r = RecordedExecution.from_json(str(json_path))
 
     assert r.total_launches == 7
     assert list(r) == ["H"]
     assert r["H"].occ == 3
+    assert r["H"].launch_index == 5
+    assert r["H"].record_id == "H"
+    assert r["H"].dynamic_hash == "D"
 
     out_path = tmp_path / "out.json"
     r.to_json(str(out_path))
     written = json.loads(out_path.read_text())
     assert written["TotalLaunches"] == 7
     assert written["instances"]["H"]["Occurrences"] == 3
+    assert written["instances"]["H"]["LaunchIndex"] == 5
+    assert written["instances"]["H"]["DynamicHash"] == "D"
 
 
 def test_recorded_execution_loads_record_without_launch_counts(tmp_path):
@@ -494,8 +503,11 @@ def test_recorded_execution_loads_record_without_launch_counts(tmp_path):
 
     assert r.total_launches is None
     assert r["H"].occ == 3
+    assert r["H"].launch_index is None
+    assert r["H"].record_id == r["H"].dynamic_hash == "H"
     d = r.to_dict()
     assert "TotalLaunches" not in d
+    assert "LaunchIndex" not in d["instances"]["H"]
 
 
 def test_recorded_execution_loads_kernel_timing(tmp_path):

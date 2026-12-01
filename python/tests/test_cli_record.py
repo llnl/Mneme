@@ -22,6 +22,7 @@ def record_parser(monkeypatch):
         "MNEME_FILTER_MODE",
         "MNEME_FILTER_CONFIG",
         "MNEME_MAX_RECORDINGS",
+        "MNEME_MAX_RECORDINGS_PER_INSTANCE",
         "MNEME_SKIP_RECORDINGS",
         "MNEME_RR_KERNELS",
     ):
@@ -350,28 +351,36 @@ def test_record_mode_ignores_environment(record_parser, tmp_path, monkeypatch, m
 
 
 @pytest.mark.parametrize(
-    "flags, skip, max_records",
+    "flags, skip, max_records, per_instance",
     [
-        ([], 7, 8),
-        (["-sr", "0", "-mr", "4"], 0, 4),
+        ([], 7, 8, 9),
+        (["-sr", "0", "-mr", "4", "-mri", "1"], 0, 4, 1),
         (
-            ["--per-kernel-skip-recordings", "5", "--per-kernel-max-recordings", "2"],
+            [
+                "--per-kernel-skip-recordings", "5",
+                "--per-kernel-max-recordings", "2",
+                "--per-instance-max-recordings", "3",
+            ],
             5,
             2,
+            3,
         ),
     ],
 )
 def test_default_controls_environment(
-    record_parser, tmp_path, monkeypatch, capsys, flags, skip, max_records
+    record_parser, tmp_path, monkeypatch, capsys, flags, skip, max_records,
+    per_instance,
 ):
     monkeypatch.setenv("MNEME_SKIP_RECORDINGS", "7")
     monkeypatch.setenv("MNEME_MAX_RECORDINGS", "8")
+    monkeypatch.setenv("MNEME_MAX_RECORDINGS_PER_INSTANCE", "9")
     monkeypatch.setenv("MNEME_RR_KERNELS", "foo")
     env = _capture_env_with_args(record_parser, tmp_path, monkeypatch, flags)
 
     assert env["MNEME_FILTER_MODE"] == "default"
     assert env["MNEME_SKIP_RECORDINGS"] == str(skip)
     assert env["MNEME_MAX_RECORDINGS"] == str(max_records)
+    assert env["MNEME_MAX_RECORDINGS_PER_INSTANCE"] == str(per_instance)
     assert env["MNEME_RR_KERNELS"] == "foo"
     assert "MNEME_FILTER_CONFIG" not in env
     assert not list((tmp_path / "records").iterdir())
@@ -380,7 +389,12 @@ def test_default_controls_environment(
 
 @pytest.mark.parametrize("mode", ["scoped", "config"])
 @pytest.mark.parametrize(
-    "flag", ["--per-kernel-skip-recordings", "--per-kernel-max-recordings"]
+    "flag",
+    [
+        "--per-kernel-skip-recordings",
+        "--per-kernel-max-recordings",
+        "--per-instance-max-recordings",
+    ],
 )
 def test_controls_ignored(record_parser, tmp_path, monkeypatch, capsys, mode, flag):
     for name in ("MNEME_SKIP_RECORDINGS", "MNEME_MAX_RECORDINGS", "MNEME_RR_KERNELS"):

@@ -209,6 +209,7 @@ class Move:
 _RECORDING_FILTER_ENV_VARS = (
     "MNEME_SKIP_RECORDINGS",
     "MNEME_MAX_RECORDINGS",
+    "MNEME_MAX_RECORDINGS_PER_INSTANCE",
     "MNEME_RR_KERNELS",
 )
 
@@ -255,6 +256,11 @@ def _prepare_default_recording_controls(args, record_env, mode):
             "--per-kernel-max-recordings",
             "MNEME_MAX_RECORDINGS",
             args.per_kernel_max_recordings,
+        ),
+        (
+            "--per-instance-max-recordings",
+            "MNEME_MAX_RECORDINGS_PER_INSTANCE",
+            args.per_instance_max_recordings,
         ),
     )
     supplied = [name for name in _RECORDING_FILTER_ENV_VARS if name in record_env]
@@ -378,6 +384,16 @@ class Record:
             "--per-kernel-max-recordings",
             default=None,
             help="Maximum captures per kernel in default mode (environment or 4 if omitted)",
+        )
+        parser.add_argument(
+            "-mri",
+            "--per-instance-max-recordings",
+            default=None,
+            help=(
+                "Maximum captures per launch configuration in default mode "
+                "(environment or 1 if omitted); they count toward "
+                "--per-kernel-max-recordings"
+            ),
         )
         parser.add_argument(
             "-sr",
