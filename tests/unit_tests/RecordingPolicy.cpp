@@ -34,12 +34,14 @@ int main() {
   unsetenv("MNEME_RECORD_RANKS");
   unsetenv("MNEME_SKIP_RECORDINGS");
   unsetenv("MNEME_MAX_RECORDINGS");
+  unsetenv("MNEME_MAX_RECORDINGS_PER_INSTANCE");
   unsetenv("MNEME_RR_KERNELS");
   setenv("FLUX_TASK_RANK", "0", 1);
 
   auto Builtin = RecordingPolicy::createFromEnvironment();
   auto Default = Builtin.resolve("foo()");
-  expect(Default.Skip == 0 && Default.Every == 1 && Default.MaxRecords == 4,
+  expect(Default.Skip == 0 && Default.Every == 1 && Default.MaxRecords == 4 &&
+             Default.MaxRecordsPerInstance == 1,
          "Built-in defaults");
 
   auto Large = RecordingPolicy::fromJSON(R"({"recording": {
@@ -56,11 +58,13 @@ int main() {
 
   setenv("MNEME_SKIP_RECORDINGS", "2", 1);
   setenv("MNEME_MAX_RECORDINGS", "3", 1);
+  setenv("MNEME_MAX_RECORDINGS_PER_INSTANCE", "2", 1);
   setenv("MNEME_RR_KERNELS", "^_Z3foov$|bar", 1);
   auto Environment = RecordingPolicy::createFromEnvironment();
   auto Selected = Environment.resolve("foo()", "_Z3foov");
   expect(
-      Selected.Skip == 2 && Selected.MaxRecords == 3 && Selected.selects(3),
+      Selected.Skip == 2 && Selected.MaxRecords == 3 &&
+          Selected.MaxRecordsPerInstance == 2 && Selected.selects(3),
       "Environment controls use the policy parser and support mangled names");
   expect(Environment.resolve("bar()").MaxRecords == 3 &&
              Environment.resolve("other()").MaxRecords == 0,
@@ -94,18 +98,23 @@ int main() {
   unsetenv("MNEME_FILTER_MODE");
   unsetenv("MNEME_SKIP_RECORDINGS");
   unsetenv("MNEME_MAX_RECORDINGS");
+  unsetenv("MNEME_MAX_RECORDINGS_PER_INSTANCE");
   unsetenv("MNEME_RR_KERNELS");
 
   auto Policy = RecordingPolicy::fromJSON(R"({"recording": {
     "defaults": {"skip": 1, "every": 10, "max_records": 3, "ranks": [0, 2]},
     "kernel_overrides": [
       {"match": {"demangled_regex": "^foo\\("}, "skip": 5},
-      {"match": {"demangled_regex": "foo"}, "max_records": 99},
+      {"match": {"demangled_regex": "foo"}, "max_records": 99,
+       "max_records_per_instance": 4},
       {"match": {"demangled_regex": "bar"}, "max_records": 0}
     ]}})");
   auto Foo = Policy.resolve("foo()");
-  expect(Foo.Skip == 5 && Foo.Every == 10 && Foo.MaxRecords == 3,
+  expect(Foo.Skip == 5 && Foo.Every == 10 && Foo.MaxRecords == 3 &&
+             Foo.MaxRecordsPerInstance == 1,
          "First match inherits defaults without cascading");
+  expect(Policy.resolve("foobar()").MaxRecordsPerInstance == 4,
+         "Overrides set captures per instance");
   expect(Policy.resolve("other()").Skip == 1, "Unmatched kernel uses defaults");
   expect(!Policy.resolve("bar()").selects(2), "Zero max disables captures");
 
@@ -129,12 +138,15 @@ int main() {
 
   for (const auto &Value :
        {"true", "false", "null", "-1", "1.0", "1.5", "\"1\""}) {
-    for (const auto &Field : {"skip", "every", "max_records"})
+    for (const auto &Field :
+         {"skip", "every", "max_records", "max_records_per_instance"})
       invalid(std::string("{\"recording\":{\"defaults\":{\"") + Field +
                   "\":" + Value + "}}}",
               Field);
   }
   invalid(R"({"recording": {"defaults": {"every": 0}}})", "every");
+  invalid(R"({"recording": {"defaults": {"max_records_per_instance": 0}}})",
+          "max_records_per_instance");
 
   for (const auto &Value :
        {"\"0,2\"", "[true]", "[-1]", "[1.0]", "[2147483648]"})

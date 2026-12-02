@@ -14,6 +14,7 @@ for fn in sorted(glob.glob(os.path.join(data_dir, "*.json"))):
     if rr_data.get("TimingSource") != "profiler":
         errors.append(f"{name}: TimingSource must name the timer")
     recorded_time = 0
+    counted = set()
     for dhash, instance in rr_data["instances"].items():
         where = f"{name} instance {dhash}"
         if instance["TimedLaunches"] > instance["Occurrences"]:
@@ -24,7 +25,11 @@ for fn in sorted(glob.glob(os.path.join(data_dir, "*.json"))):
             continue
         if times is None:
             continue
-        recorded_time += times["Sum"]
+        # Repeated recordings of a configuration repeat its totals.
+        configuration = instance["DynamicHash"]
+        if configuration not in counted:
+            counted.add(configuration)
+            recorded_time += times["Sum"]
         if not times["Min"] <= times["Max"] <= times["Sum"]:
             errors.append(f"{where}: expected Min <= Max <= Sum")
         recorded = instance.get("RecordedLaunchTimeNs")

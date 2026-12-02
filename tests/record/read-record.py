@@ -111,13 +111,20 @@ for fn in sorted(glob.glob(os.path.join(data_dir, "*.json"))):
     print("DemangledName:", rr_data["DemangledName"])
     print("NumModules:", len(rr_data["Modules"]))
     print("NumInstances:", len(rr_data["instances"]))
+    # Repeated recordings of a configuration repeat its totals, so each
+    # configuration is counted once. Older records lack DynamicHash and key
+    # each configuration by it.
+    configurations = {
+        instance.get("DynamicHash", record_id): instance
+        for record_id, instance in rr_data["instances"].items()
+    }
     if "TotalLaunches" in rr_data:
         print("TotalLaunches:", rr_data["TotalLaunches"])
-        recorded_launches = sum(i["Occurrences"] for i in rr_data["instances"].values())
+        recorded_launches = sum(i["Occurrences"] for i in configurations.values())
         print("UnrecordedLaunches:", rr_data["TotalLaunches"] - recorded_launches)
     if "TotalTimeNs" in rr_data:
         recorded_time = sum(
-            i["TimeNs"]["Sum"] for i in rr_data["instances"].values() if "TimeNs" in i
+            i["TimeNs"]["Sum"] for i in configurations.values() if "TimeNs" in i
         )
         print("TimingSource:", rr_data["TimingSource"])
         print("TotalTimeNs:", rr_data["TotalTimeNs"])
