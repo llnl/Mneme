@@ -2,6 +2,15 @@ add_library(MnemePassPlugin MODULE MnemePurgeAutoInitPass.cpp)
 
 target_include_directories(MnemePassPlugin SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 
+# Probe only the configured LLVM: an unrelated system LLVM in /usr/include must
+# not decide where PassPlugin.h lives.
+foreach(dir IN LISTS LLVM_INCLUDE_DIRS)
+  if(EXISTS "${dir}/llvm/Plugins/PassPlugin.h")
+    target_compile_definitions(MnemePassPlugin
+      PRIVATE MNEME_LLVM_HAS_PLUGINS_PASSPLUGIN)
+  endif()
+endforeach()
+
 if(MNEME_LINK_SHARED_LLVM AND LLVM_LINK_LLVM_DYLIB)
   llvm_config(MnemePassPlugin USE_SHARED)
 endif()
