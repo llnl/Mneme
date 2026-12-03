@@ -111,10 +111,15 @@ public:
 
   void initializeGlobals(DeviceModule_t VendorMod) {
     LOG_INFO("Initializing {} Globals", GlobalVars.size());
-    for (auto &KV : GlobalVars) {
+    for (auto It = GlobalVars.begin(); It != GlobalVars.end();) {
+      auto &KV = *It;
       auto [LoadedAddr, LoadedSize] =
           DeviceTraits<VendorTypes>::getGlobalAddrFromModule(VendorMod,
                                                              KV.first);
+      if (!LoadedAddr) {
+        It = GlobalVars.erase(It);
+        continue;
+      }
       if (KV.second.DevAddr != LoadedAddr) {
         LOG_WARN("Global : {} was loaded on different addresses Record:{} vs "
                  "Replay:{}",
@@ -136,6 +141,7 @@ public:
         LOG_FATAL("Copying Global :" + KV.first +
                   " from host to device raised error\nEC: " + EC.value());
       LOG_INFO("Successfully loaded global variable: {}", KV.first);
+      ++It;
     }
   }
 };
