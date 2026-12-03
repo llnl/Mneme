@@ -213,9 +213,11 @@ template <> struct DeviceTraits<DeviceVendors::HIP> {
     hipDeviceptr_t DevPtr;
     auto EC = DeviceErrorCheck(
         hipModuleGetGlobal(&DevPtr, &Size, HipModule, GlobalName.c_str()));
-    if (EC)
-      LOG_FATAL("Could not load global variable '" + GlobalName +
-                "' from device module\n:EC:" + EC.value());
+    if (EC) {
+      LOG_WARN("Skipping global variable '{}' not found in device module: {}",
+               GlobalName, EC.value());
+      return std::make_pair(nullptr, 0);
+    }
     return std::make_pair((void *)DevPtr, Size);
   }
 
