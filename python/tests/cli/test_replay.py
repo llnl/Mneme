@@ -10,6 +10,7 @@ from mneme.recorded_execution import RecordedExecution
 from mneme.mneme_types import ExperimentConfiguration
 from mneme.async_executor import AsyncReplayExecutor
 from mneme.cli import main as mneme_main
+from mneme.llvm.module import parse_bitcode
 
 
 def test_tune(recorded_execution, has_amd_gpu, has_nvidia_gpu):
@@ -180,3 +181,47 @@ def test_replay_device_globals(build_device_globals_program, passes, tmp_path):
     )
     assert report["Result"]["verified"]
     assert not report["Result"]["noop_verifies"]
+
+
+
+def _recorded_ir(rdb, tmp_path):
+    """Return the kernel name and the recorded IR as .bc and .ll files."""
+    records = RecordedExecution.from_json(rdb)
+    (bc,) = records.llvm_files
+    ll = tmp_path / "candidate.ll"
+    ll.write_text(str(parse_bitcode(open(bc, "rb").read())))
+    return records.kernel_name, bc, ll
+
+
+@pytest.mark.parametrize("suffix", [".bc", ".ll"])
+def test_replay_ir(recorded_execution, suffix, tmp_path, has_amd_gpu, has_nvidia_gpu, capsys):
+    rdb = str(recorded_execution)
+    _, bc, ll = _recorded_ir(rdb, tmp_path)
+    ir = str(bc if suffix == ".bc" else ll)
+    capsys.readouterr()
+
+    assert mneme_main(["replay", "-rdb", rdb, "--ir", ir, "default<O3>"]) == 0
+    out = capsys.readouterr().out
+    report, _ = json.JSONDecoder().raw_decode(out[out.index('{\n  "Replay-config"'):])
+    assert report["Result"]["verified"]
+
+
+def test_replay_ir_rejects_mismatch(recorded_execution, tmp_path, has_amd_gpu, has_nvidia_gpu, capsys):
+    rdb = str(recorded_execution)
+    kernel, _, ll = _recorded_ir(rdb, tmp_path)
+    header = "\n".join(
+        line for line in ll.read_text().splitlines()
+        if line.startswith(("target triple", "target datalayout"))
+    )
+    missing = tmp_path / "missing.ll"
+    missing.write_text(header + "\n")
+    wrong = tmp_path / "wrong.ll"
+    wrong.write_text(header + f'\ndefine void @"{kernel}"() {{\n  ret void\n}}\n')
+    capsys.readouterr()
+
+    assert mneme_main(["replay", "-rdb", rdb, "--ir", str(missing), "default<O0>"]) == 1
+    assert f"does not define kernel {kernel}" in capsys.readouterr().err
+    assert mneme_main(["replay", "-rdb", rdb, "--ir", str(wrong), "default<O0>"]) == 1
+    assert "recorded kernel takes" in capsys.readouterr().err
+    assert mneme_main(["replay", "-rdb", rdb, "--ir", str(tmp_path / "x.o"), "default<O0>"]) == 1
+    assert "expected a .bc or .ll file" in capsys.readouterr().err
