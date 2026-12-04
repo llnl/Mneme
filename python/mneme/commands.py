@@ -38,7 +38,6 @@ from mneme.profile import init_profiler
 from mneme.proteus import jit
 from mneme.recorded_execution import RecordedExecution
 from mneme.replay_executor import BaseExecutor, noop_verifies_warning
-from mneme.tuning.cli import add_tune_args, run_tune
 from mneme.utils import MnemeEncoder
 
 
@@ -555,13 +554,19 @@ class Tune:
     Tune a recorded kernel using Mneme's in-process replay executor.
     """
 
+    # tuning dependencies are optional so the modules are imported lazily
+
     @staticmethod
     def set_cli_args(parser):
+        from mneme.tuning.cli import add_tune_args
+
         add_tune_args(parser)
         parser.set_defaults(func=Tune.run, parser=parser)
 
     @staticmethod
     def run(args, verbosity):
+        from mneme.tuning.cli import run_tune
+
         return run_tune(args, verbosity)
 
 

@@ -132,12 +132,14 @@ and **22.1.0**.
 This installation method is recommended for users who want to use Mneme
 to record and replay kernels.
 
+The `[tuning]` extra enables `mneme tune` and installs its dependencies. To skip it, use `pip install -e .`.
+
 ### AMD Systems
 ```bash
 git clone https://github.com/LLNL/Mneme.git
 cd Mneme
 export LLVM_INSTALL_DIR=${ROCM_PATH}
-MNEME_GPU_BACKEND=hip pip install -e .
+MNEME_GPU_BACKEND=hip pip install -e ".[tuning]"
 ```
 
 ### NVIDIA Systems
@@ -165,7 +167,7 @@ Once you have LLVM installed you can install Mneme as:
 git clone https://github.com/LLNL/Mneme.git
 cd Mneme
 export LLVM_INSTALL_DIR=$(llvm-config --prefix)
-MNEME_GPU_BACKEND=cuda pip install -e .
+MNEME_GPU_BACKEND=cuda pip install -e ".[tuning]"
 ```
 
 This installs the Mneme CLI (mneme) and Python bindings along with all
