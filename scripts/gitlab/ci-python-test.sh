@@ -84,7 +84,7 @@ python -m pip uninstall -y mneme
 log "Environment made"
 
 log "Start installing mneme"
-python -m pip  -v install ${mneme_src}
+python -m pip  -v install "${mneme_src}[tuning]"
 log "Finalized with installation"
 
 log "Installing pytest"
