@@ -1,4 +1,4 @@
-"""Exercise native filtering and optionally replay each dynamic-hash record."""
+"""Exercise native filtering and optionally replay each recorded instance."""
 
 import json
 import os
@@ -44,9 +44,10 @@ def main():
     root = Path(output).resolve()
 
     try:
-        for name, scenario, iterations, occurrences in (
-            ("same-configuration", "blocked", [1], [9]),
-            ("distinct-configurations", "limit", [1, 3, 5], [1, 1, 1]),
+        for name, scenario, per_instance, iterations, occurrences in (
+            ("same-configuration", "blocked", 1, [1], [9]),
+            ("repeated-configuration", "blocked", 5, [1, 3, 5], [9, 9, 9]),
+            ("distinct-configurations", "limit", 1, [1, 3, 5], [1, 1, 1]),
         ):
             directory = check_case(
                 binary, library, root, name, scenario,
@@ -58,6 +59,7 @@ def main():
                             "skip": 1,
                             "every": 2,
                             "max_records": 3,
+                            "max_records_per_instance": per_instance,
                         }
                     ]
                 },
@@ -68,7 +70,18 @@ def main():
                 assert observed == sorted(occurrences), (name, observed, occurrences)
                 assert len({r["Prologue"] for r in records.values()}) == len(iterations)
                 assert len({r["Epilogue"] for r in records.values()}) == len(iterations)
-                if "--replay" in options and name == "distinct-configurations":
+                launches = sorted(r["LaunchIndex"] for r in records.values())
+                assert launches == [i + 1 for i in iterations], (name, launches)
+                captures = {}
+                for record_id, record in sorted(
+                    records.items(), key=lambda item: item[1]["LaunchIndex"]
+                ):
+                    dynamic_hash = record["DynamicHash"]
+                    n = captures.get(dynamic_hash, 0)
+                    expected = dynamic_hash + (f"-{n}" if n else "")
+                    assert record_id == expected, (name, record_id, dynamic_hash)
+                    captures[dynamic_hash] = n + 1
+                if "--replay" in options and name != "same-configuration":
                     replay_records(database, records)
 
         check_case(
@@ -77,6 +90,7 @@ def main():
             {
                 "MNEME_SKIP_RECORDINGS": "invalid",
                 "MNEME_MAX_RECORDINGS": "0",
+                "MNEME_MAX_RECORDINGS_PER_INSTANCE": "0",
                 "MNEME_RR_KERNELS": "[",
             },
             policy={"defaults": {"skip": 2}},

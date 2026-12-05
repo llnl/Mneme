@@ -209,6 +209,7 @@ class Move:
 _RECORDING_FILTER_ENV_VARS = (
     "MNEME_SKIP_RECORDINGS",
     "MNEME_MAX_RECORDINGS",
+    "MNEME_MAX_RECORDINGS_PER_INSTANCE",
     "MNEME_RR_KERNELS",
 )
 
@@ -255,6 +256,11 @@ def _prepare_default_recording_controls(args, record_env, mode):
             "--per-kernel-max-recordings",
             "MNEME_MAX_RECORDINGS",
             args.per_kernel_max_recordings,
+        ),
+        (
+            "--per-instance-max-recordings",
+            "MNEME_MAX_RECORDINGS_PER_INSTANCE",
+            args.per_instance_max_recordings,
         ),
     )
     supplied = [name for name in _RECORDING_FILTER_ENV_VARS if name in record_env]
@@ -378,6 +384,16 @@ class Record:
             "--per-kernel-max-recordings",
             default=None,
             help="Maximum captures per kernel in default mode (environment or 4 if omitted)",
+        )
+        parser.add_argument(
+            "-mri",
+            "--per-instance-max-recordings",
+            default=None,
+            help=(
+                "Maximum captures per launch configuration in default mode "
+                "(environment or 1 if omitted); they count toward "
+                "--per-kernel-max-recordings"
+            ),
         )
         parser.add_argument(
             "-sr",
@@ -724,6 +740,14 @@ class Replay(BaseExecutor):
         )
 
         parser.add_argument(
+            "--ir",
+            dest="ir",
+            default=None,
+            help="Replay this LLVM IR file (.bc or .ll) instead of the recorded "
+            "IR; it must define the recorded kernel with the same signature",
+        )
+
+        parser.add_argument(
             "--warmup",
             "-wu",
             required=False,
@@ -767,6 +791,7 @@ class Replay(BaseExecutor):
         self.codegen_opt = kwargs.pop("codegen_opt", 3)
 
         self.output_ll = kwargs.pop("output_ll", None)
+        self.ir = kwargs.pop("ir", None)
 
         super().__init__(*args, **kwargs)
         self._db = None
@@ -847,6 +872,30 @@ class Replay(BaseExecutor):
     def __str__(self):
         return f"{self.__class__.__name__}"
 
+    def load_ir(self, recorded):
+        """Load ``self.ir`` and check it can stand in for ``recorded``."""
+        path = Path(self.ir)
+        if path.suffix not in (".bc", ".ll"):
+            raise ValueError(f"--ir {path}: expected a .bc or .ll file")
+        if not path.is_file():
+            raise ValueError(f"--ir {path}: no such file")
+        name = self.kernel_descr.kernel_name
+        ir = self.set_new_ir(str(path))
+        try:
+            kernel = ir.get_function(name)
+        except NameError:
+            kernel = None
+        if kernel is None or kernel.is_declaration:
+            raise ValueError(f"--ir {path}: does not define kernel {name}")
+        expected = [str(a.type) for a in recorded.get_function(name).arguments]
+        actual = [str(a.type) for a in kernel.arguments]
+        if actual != expected:
+            raise ValueError(
+                f"--ir {path}: kernel {name} takes ({', '.join(actual)}), "
+                f"recorded kernel takes ({', '.join(expected)})"
+            )
+        return ir
+
     def execute(self, config, ir_module, clone=False, orig=""):
         result = ExperimentResult()
         generated_ir = super()._execute(result, config, ir_module)
@@ -865,6 +914,12 @@ class Replay(BaseExecutor):
         # We currently link all LLVM IR modules together
         # NOTE: Does this break with externals on CUDA?
         root_ir = executor.link_ir()
+        if executor.ir is not None:
+            try:
+                root_ir = executor.load_ir(root_ir)
+            except ValueError as e:
+                print(f"mneme: error: {e}", file=sys.stderr)
+                return 1
         # Check before open() loads the snapshots onto the device.
         jit.check_pass_pipeline(
             root_ir, executor.device_arch, executor.passes, executor.codegen_opt

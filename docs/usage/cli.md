@@ -47,6 +47,7 @@ artifact.
 | --------------------------------------- | --------------------------------------------------------------------------------------------------------------            |
 | `-rdb`, `--record-db-dir`               | Path to a **existing** directory where recorded artifacts (metadata, LLVM IR, and device memory snapshots) will be stored |
 | `-mr`, `--per-kernel-max-recordings` | Maximum captures per kernel in default mode; explicit CLI values override `MNEME_MAX_RECORDINGS`, otherwise default 4. Ignored with a warning in scoped/config modes. |
+| `-mri`, `--per-instance-max-recordings` | Maximum captures per launch configuration in default mode, counted toward `--per-kernel-max-recordings`; explicit CLI values override `MNEME_MAX_RECORDINGS_PER_INSTANCE`, otherwise default 1. Ignored with a warning in scoped/config modes. |
 | `-sr`, `--per-kernel-skip-recordings` | Launches to skip per kernel in default mode; explicit CLI values override `MNEME_SKIP_RECORDINGS`, otherwise default 0. Ignored with a warning in scoped/config modes. |
 | `--filter-mode` | `default` (default), `scoped`, or `config`. Selected from CLI flags, ignoring inherited mode variables. |
 | `--filter-config` | YAML/JSON filter file; implies `config` when the mode is omitted. Required in config mode. |
@@ -118,7 +119,7 @@ To override the default, pass `--record-ranks`:
 ### Notes
 
 !!! note
-    Mneme can save several instances of a kernel. Set `recording.defaults.max_records` in a filter file to limit distinct launch configurations. Repeated configurations remain deduplicated, even when their inputs change.
+    Mneme can save several instances of a kernel. Set `recording.defaults.max_records` in a filter file to limit the recorded launches of each kernel. By default each launch configuration is recorded once, even when its inputs change; set `max_records_per_instance` (or `-mri`) to record repeated launches of the same configuration.
     Launches that are skipped, not selected, or exceed the limit are still counted in the kernel's database, under `TotalLaunches` and the `Occurrences` of each recorded launch configuration.
 
 !!! note

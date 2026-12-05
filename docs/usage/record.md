@@ -96,10 +96,23 @@ recording:
       skip: 1
       every: 10
       max_records: 3
+      max_records_per_instance: 3
 ```
 
 `recording` is required, but all fields inside it are optional.
-The built-in defaults are `skip: 0`, `every: 1`, and `max_records: 4`.
+The built-in defaults are `skip: 0`, `every: 1`, `max_records: 4`, and
+`max_records_per_instance: 1`.
+
+`max_records` limits the recorded launches of a kernel.
+`max_records_per_instance` limits the recorded launches of each launch
+configuration (grid, block, and shared memory size). With the default of 1,
+a configuration is recorded once and its later launches are only counted.
+A larger value records later launches too, as selected by `skip` and `every`,
+until either limit is reached. It must be at least 1; use `max_records: 0`
+to disable recording. In the example above, `bar` records its
+launches 2, 12, and 22 even when all use the same configuration.
+Every recorded launch writes its own prologue and epilogue snapshots, so
+storage grows with each one.
 Mneme uses these by default, unless `defaults` overrides them or
 the fields supplied by the **first matching override** change them.
 
@@ -111,6 +124,7 @@ Default mode accepts some overrides from CLI and/or environment variables:
 | --- | --- | --- |
 | `-sr` / `--per-kernel-skip-recordings` | `MNEME_SKIP_RECORDINGS` | `0` |
 | `-mr` / `--per-kernel-max-recordings` | `MNEME_MAX_RECORDINGS` | `4` |
+| `-mri` / `--per-instance-max-recordings` | `MNEME_MAX_RECORDINGS_PER_INSTANCE` | `1` |
 | — | `MNEME_RR_KERNELS` | All kernels |
 
 They apply only in `--filter-mode default`. An explicit CLI count overrides its
@@ -149,10 +163,28 @@ mneme::annotate(d_output, mneme::Metadata{
 });
 ```
 
-Annotations must be applied **before** the kernel launch they should
-affect.  You can update the annotation on the same pointer between
-launches to record different tolerance policies for different dynamic
-instances of the same kernel.
+For cases where the pointer you want to annotate is an interior pointer
+into a larger allocation, use the sub-region annotation feature and
+pass a `mneme::Span` over the elements of the logical field you want
+Mneme to verify.  The span sets `builtin` from its element type:
 
-For the full API reference, supported data types, threshold semantics,
-and a complete example, see **[Usage → Verification](verification.md)**.
+
+```cpp
+double* d_alias = base + offset;
+
+mneme::annotate(mneme::Span(d_alias, count), mneme::Metadata{
+    .threshold      = 1e-6,
+    .threshold_kind = mneme::ThresholdKind::Relative,
+    .norm           = mneme::Norm::Linf,
+    .tag            = std::string("alias_region"),
+});
+```
+
+Annotate **before** the kernel launch the annotation should affect.
+To use different tolerances for different launches of the same kernel,
+annotate again between them.
+Where annotations overlap, the later one wins,
+so annotate the whole allocation first and its sub-regions after it.
+
+For the supported data types and threshold semantics,
+see **[Usage → Verification](verification.md)**.

@@ -72,7 +72,8 @@ def test_config_record_and_replay(build_test_program, tmp_path):
     # candidates are iterations 1, 4, and 7
     assert struct.unpack("<Qi", snapshot.read_bytes()[-12:]) == (4, 1)
 
-    assert records[record_id].dynamic_hash == record_id
+    assert records[record_id].record_id == record_id
+    assert records[record_id].dynamic_hash == instance["DynamicHash"] == record_id
     env = {
         key: value
         for key, value in os.environ.items()

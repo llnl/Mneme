@@ -43,16 +43,18 @@ void counts(const llvm::json::Object &Object, const std::string &Path,
             KernelRecordingPolicy &Policy) {
   for (auto Field :
        {std::pair{"skip", &Policy.Skip}, std::pair{"every", &Policy.Every},
-        std::pair{"max_records", &Policy.MaxRecords}}) {
+        std::pair{"max_records", &Policy.MaxRecords},
+        std::pair{"max_records_per_instance", &Policy.MaxRecordsPerInstance}}) {
 
     if (const auto *Value = Object.get(Field.first)) {
       // rejects floating-point values and booleans.
       auto Number = Value->getAsUINT64();
-      if (!Number || (std::string(Field.first) == "every" && *Number == 0)) {
+      bool Positive = std::string(Field.first) == "every" ||
+                      std::string(Field.first) == "max_records_per_instance";
+      if (!Number || (Positive && *Number == 0)) {
         invalid(Path + "." + Field.first,
-                std::string(Field.first) == "every"
-                    ? "expected a positive integer"
-                    : "expected a nonnegative integer");
+                Positive ? "expected a positive integer"
+                         : "expected a nonnegative integer");
       }
 
       *Field.second = static_cast<uint64_t>(*Number);
@@ -85,7 +87,7 @@ RecordingPolicy RecordingPolicy::fromJSONValue(
   if (const auto *Value = Body.get("defaults")) {
     const auto &Defaults = object(*Value, "recording.defaults");
     keys(Defaults, "recording.defaults",
-         {"skip", "every", "max_records", "ranks"});
+         {"skip", "every", "max_records", "max_records_per_instance", "ranks"});
     counts(Defaults, "recording.defaults", Result.Defaults);
 
     if (const auto *RankList = Defaults.get("ranks")) {
@@ -131,7 +133,9 @@ RecordingPolicy RecordingPolicy::fromJSONValue(
                 "filtering its kernels");
       }
 
-      keys(Override, Path, {"match", "skip", "every", "max_records"});
+      keys(Override, Path,
+           {"match", "skip", "every", "max_records",
+            "max_records_per_instance"});
       const auto *Match = Override.get("match");
       if (!Match)
         invalid(Path + ".match", "required mapping is missing");
@@ -159,7 +163,8 @@ RecordingPolicy RecordingPolicy::fromJSONValue(
 RecordingPolicy RecordingPolicy::load(const Config &Conf) {
   std::string Controls;
   for (const char *Name :
-       {"MNEME_SKIP_RECORDINGS", "MNEME_MAX_RECORDINGS", "MNEME_RR_KERNELS"}) {
+       {"MNEME_SKIP_RECORDINGS", "MNEME_MAX_RECORDINGS",
+        "MNEME_MAX_RECORDINGS_PER_INSTANCE", "MNEME_RR_KERNELS"}) {
     if (std::getenv(Name)) {
       if (!Controls.empty())
         Controls += ", ";
@@ -187,7 +192,9 @@ RecordingPolicy RecordingPolicy::load(const Config &Conf) {
              !Controls.empty()) {
     llvm::json::Object Defaults;
     for (auto Field : {std::pair{"MNEME_SKIP_RECORDINGS", "skip"},
-                       std::pair{"MNEME_MAX_RECORDINGS", "max_records"}}) {
+                       std::pair{"MNEME_MAX_RECORDINGS", "max_records"},
+                       std::pair{"MNEME_MAX_RECORDINGS_PER_INSTANCE",
+                                 "max_records_per_instance"}}) {
       if (const char *Value = std::getenv(Field.first)) {
         uint64_t Count;
         if (llvm::StringRef(Value).getAsInteger(10, Count))

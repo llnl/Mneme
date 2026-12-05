@@ -69,9 +69,14 @@ struct LaunchTimes {
   }
 };
 
-struct KernelInstance {
+struct InstanceCapture {
+  uint64_t LaunchIndex;
   std::string PrologueFn;
   std::string EpilogueFn;
+  std::optional<uint64_t> LaunchTimeNs;
+};
+
+struct KernelInstance {
   dim3 BlockDim;
   dim3 GridDim;
   llvm::SmallVector<double> ArgValues;
@@ -79,8 +84,7 @@ struct KernelInstance {
   uint64_t SharedMem;
   uint64_t TimedLaunches = 0;
   std::optional<LaunchTimes> TimeNs;
-  std::optional<uint64_t> RecordedLaunchIndex;
-  std::optional<uint64_t> RecordedLaunchTimeNs;
+  llvm::SmallVector<InstanceCapture, 1> Captures;
   static llvm::json::Object toJSON(const dim3 &Dim) {
     llvm::json::Object JSONDim;
     JSONDim["x"] = Dim.x;
@@ -88,20 +92,30 @@ struct KernelInstance {
     JSONDim["z"] = Dim.z;
     return JSONDim;
   }
-  bool isRecorded() const { return RecordedLaunchIndex.has_value(); }
+  static std::string captureId(uint64_t DynamicHash, size_t Capture) {
+    std::string Id = std::to_string(DynamicHash);
+    if (Capture > 0)
+      Id += "-" + std::to_string(Capture);
+    return Id;
+  }
   void addLaunchTime(uint64_t Ns, uint64_t LaunchIndex) {
     if (TimeNs)
       TimeNs->add(Ns);
     else
       TimeNs = LaunchTimes{Ns, Ns, Ns};
     TimedLaunches++;
-    if (RecordedLaunchIndex == LaunchIndex)
-      RecordedLaunchTimeNs = Ns;
+    for (auto &Capture : Captures)
+      if (Capture.LaunchIndex == LaunchIndex)
+        Capture.LaunchTimeNs = Ns;
   }
-  llvm::json::Object toJSON(bool KernelTiming) const {
+  // The launch configuration's counts and timing are repeated in each of its
+  // captures, so every entry keeps the fields of a configuration entry.
+  llvm::json::Object toJSON(const InstanceCapture &Capture,
+                            bool KernelTiming) const {
     llvm::json::Object instance;
-    instance["Prologue"] = PrologueFn;
-    instance["Epilogue"] = EpilogueFn;
+    instance["Prologue"] = Capture.PrologueFn;
+    instance["Epilogue"] = Capture.EpilogueFn;
+    instance["LaunchIndex"] = Capture.LaunchIndex;
     instance["BlockDims"] = KernelInstance::toJSON(BlockDim);
     instance["GridDims"] = KernelInstance::toJSON(GridDim);
     instance["SharedMem"] = SharedMem;
@@ -111,8 +125,8 @@ struct KernelInstance {
       instance["TimedLaunches"] = TimedLaunches;
       if (TimeNs)
         instance["TimeNs"] = TimeNs->toJSON();
-      if (RecordedLaunchTimeNs)
-        instance["RecordedLaunchTimeNs"] = *RecordedLaunchTimeNs;
+      if (Capture.LaunchTimeNs)
+        instance["RecordedLaunchTimeNs"] = *Capture.LaunchTimeNs;
     }
     return instance;
   }
@@ -321,8 +335,13 @@ public:
     }
     llvm::json::Object JSONInstances;
     for (auto &[hash, KI] : Instances)
-      if (KI.isRecorded())
-        JSONInstances[std::to_string(hash)] = KI.toJSON(KernelTiming);
+      for (size_t I = 0; I < KI.Captures.size(); ++I) {
+        auto Instance = KI.toJSON(KI.Captures[I], KernelTiming);
+        // A string, because some JSON readers lose precision on 64-bit
+        // numbers.
+        Instance["DynamicHash"] = std::to_string(hash);
+        JSONInstances[KernelInstance::captureId(hash, I)] = std::move(Instance);
+      }
     Collection["instances"] = std::move(JSONInstances);
     return Collection;
   }
@@ -406,12 +425,12 @@ public:
 
   // Returns the epilogue capture to run after the launch completes.
   template <DeviceVendors VendorTypes>
-  std::optional<std::function<void()>> takeSnapshot(
-      std::filesystem::path &MnemeDir, const void *Kernel,
-      const LaunchHandle &Launch,
-      llvm::DenseMap<void *, MnemeMemoryBlob<VendorTypes>> &DeviceMemory,
-      void **Args, typename DeviceTraits<VendorTypes>::DeviceStream_t Stream,
-      EpilogueSnapshotType EpilogueType) {
+  std::optional<std::function<void()>>
+  takeSnapshot(std::filesystem::path &MnemeDir, const void *Kernel,
+               const LaunchHandle &Launch,
+               BlobsByAddress<VendorTypes> &DeviceMemory, void **Args,
+               typename DeviceTraits<VendorTypes>::DeviceStream_t Stream,
+               EpilogueSnapshotType EpilogueType) {
     if (!Launch.DynamicHash)
       return std::nullopt;
     uint64_t DynamicHash = *Launch.DynamicHash;
@@ -423,10 +442,10 @@ public:
     }
 
     KernelInstance *Instance = &Instances.find(DynamicHash)->second;
-    if (Instance->isRecorded()) {
-      LOG_DEBUG(
-          "Kernel {} with DynamicHash {} is already recorded, skipping ...",
-          StaticHash, DynamicHash);
+    if (Instance->Captures.size() >= Policy.MaxRecordsPerInstance) {
+      LOG_DEBUG("Kernel {} with DynamicHash {} already has {} recordings, "
+                "skipping ...",
+                StaticHash, DynamicHash, Instance->Captures.size());
       return std::nullopt;
     }
 
@@ -442,36 +461,38 @@ public:
     if (NumRecords == 0)
       storeModule(MnemeDir.string(), *KInfo);
     NumRecords++;
-    Instance->RecordedLaunchIndex = Launch.LaunchIndex;
+    size_t CaptureIndex = Instance->Captures.size();
+    Instance->Captures.push_back({Launch.LaunchIndex, {}, {}, std::nullopt});
+    std::string CaptureId =
+        KernelInstance::captureId(DynamicHash, CaptureIndex);
 
-    LOG_DEBUG("First Instance of Kernel {} with DynamicHash {}, recording ...",
-              StaticHash, DynamicHash);
+    LOG_DEBUG("Recording launch {} of Kernel {} as instance {} ...",
+              Launch.LaunchIndex, StaticHash, CaptureId);
 
-    std::filesystem::path Filename(MnemeDir /
-                                   (std::string("DeviceState.prologue.") +
-                                    std::to_string(StaticHash) + "." +
-                                    std::to_string(DynamicHash) + ".mneme"));
+    std::filesystem::path Filename(
+        MnemeDir / (std::string("DeviceState.prologue.") +
+                    std::to_string(StaticHash) + "." + CaptureId + ".mneme"));
 
     auto PrologueGlobals = std::make_shared<GlobalSnapshotData>();
     SnapshotInput<VendorTypes> In{GlobalVars, DeviceMemory, KernelArgSizes,
                                   Args, Stream};
-    Instance->PrologueFn =
+    Instance->Captures[CaptureIndex].PrologueFn =
         BytesWriter<VendorTypes>(PrologueGlobals).write(Filename, In).string();
 
     // std::function requires a copyable callable, so the writer is shared.
     std::shared_ptr<SnapshotWriter<VendorTypes>> Writer =
         makeEpilogueWriter<VendorTypes>(EpilogueType, PrologueGlobals);
 
-    return [this, DynamicHash, MnemeDir, GlobalVars, Writer, &DeviceMemory,
-            Args, Stream] {
-      std::filesystem::path Filename(MnemeDir /
-                                     (std::string("DeviceState.epilogue.") +
-                                      std::to_string(StaticHash) + "." +
-                                      std::to_string(DynamicHash) + ".mneme"));
+    return [this, DynamicHash, CaptureIndex, CaptureId, MnemeDir, GlobalVars,
+            Writer, &DeviceMemory, Args, Stream] {
+      std::filesystem::path Filename(
+          MnemeDir / (std::string("DeviceState.epilogue.") +
+                      std::to_string(StaticHash) + "." + CaptureId + ".mneme"));
 
       SnapshotInput<VendorTypes> In{GlobalVars, DeviceMemory, KernelArgSizes,
                                     Args, Stream};
-      Instances[DynamicHash].EpilogueFn = Writer->write(Filename, In).string();
+      Instances[DynamicHash].Captures[CaptureIndex].EpilogueFn =
+          Writer->write(Filename, In).string();
     };
   }
 };
@@ -584,10 +605,10 @@ public:
   }
 
   template <DeviceVendors VendorTypes>
-  std::optional<std::function<void()>> takeSnapshot(
-      const void *Kernel, const LaunchHandle &Launch,
-      llvm::DenseMap<void *, MnemeMemoryBlob<VendorTypes>> &DeviceMemory,
-      void **Args, typename DeviceTraits<VendorTypes>::DeviceStream_t Stream) {
+  std::optional<std::function<void()>>
+  takeSnapshot(const void *Kernel, const LaunchHandle &Launch,
+               BlobsByAddress<VendorTypes> &DeviceMemory, void **Args,
+               typename DeviceTraits<VendorTypes>::DeviceStream_t Stream) {
     return KernelRecords.find(Launch.StaticHash)
         ->second.takeSnapshot<VendorTypes>(MnemeDirectory, Kernel, Launch,
                                            DeviceMemory, Args, Stream,
