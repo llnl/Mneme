@@ -248,6 +248,9 @@ class ExperimentResult:
         Number of registers used per thread by the generated kernel.
     error : str
         Error description, usually set by the TunerHandler on crash
+    counters : dict of str to list of float
+        Hardware counter values from the optional counter pass, keyed by metric
+        name, with one value per launch. Empty when counters were not collected.
     """
 
     preprocess_ir_time: float = 0.0
@@ -266,6 +269,7 @@ class ExperimentResult:
     local_mem_usage: int = 0
     reg_usage: int = 0
     error: str = ""
+    counters: Dict[str, List[float]] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ExperimentResult":

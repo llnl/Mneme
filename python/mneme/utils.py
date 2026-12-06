@@ -56,7 +56,8 @@ def cond_gpu_counter(attr_name):
 
     With ``counters=True`` the wrapped method runs between ``gpu_counter_start``
     and ``gpu_counter_stop``. The per-launch counter values are stored on
-    ``result`` under ``attr_name`` and printed, together with how long the
+    ``result`` under ``attr_name`` as ``{metric name: [value per launch]}``
+    and printed, together with how long the
     session setup, the pass and the teardown took. Otherwise the method runs
     unchanged. This must be the last pass of an experiment: while a counter
     session is open the Activity-based timing receives no kernel records.
@@ -97,7 +98,7 @@ def cond_gpu_counter(attr_name):
             t2 = time.perf_counter()
             values = gpu_counter_stop(iterations)
             t3 = time.perf_counter()
-            setattr(result, attr_name, values)
+            setattr(result, attr_name, {counter_metric_name(): values})
             print(
                 f"[mneme] counters for {kernel_name}: "
                 f"{counter_metric_name()} = {values}"

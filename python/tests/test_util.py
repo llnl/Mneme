@@ -157,7 +157,7 @@ def test_cond_gpu_counter_on_stores_and_prints_values(capsys):
     assert out == "DONE"
     start.assert_called_once_with(7, 7)  # device_id, iterations + 4
     stop.assert_called_once_with(3)
-    assert res.counters == [40000.0, 40000.0, 40000.0]
+    assert res.counters == {"metric": [40000.0, 40000.0, 40000.0]}
     printed = capsys.readouterr().out
     assert "mykernel" in printed
     assert "40000.0" in printed
