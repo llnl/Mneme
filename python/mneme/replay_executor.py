@@ -52,10 +52,10 @@ from mneme.llvm.module import ModuleRef, parse_assembly, parse_bitcode
 from mneme.mneme_logging import logger
 from mneme.mneme_types import ExperimentConfiguration, ExperimentResult
 from mneme.pass_plugins import resolve_pass_plugins
-from mneme.profile import init_profiler
+from mneme.profile import counters_available, init_profiler
 from mneme.proteus import jit
 from mneme.recorded_execution import RecordedExecution, MemStateRef
-from mneme.utils import cond_gpu_time, cond_time
+from mneme.utils import cond_gpu_counter, cond_gpu_time, cond_time
 
 
 def noop_verifies_warning(record_id: str) -> str:
@@ -66,6 +66,53 @@ def noop_verifies_warning(record_id: str) -> str:
         "Consider re-recording with --filter-config and a skip policy, or using a "
         "different record id."
     )
+
+
+class CounterSettingsError(ValueError):
+    """The --counters flag and MNEME_REPLAY_COUNTERS disagree or are invalid."""
+
+
+_COUNTER_TRUE = {"1", "true", "on"}
+_COUNTER_FALSE = {"0", "false", "off"}
+
+
+def _counters_env() -> Optional[bool]:
+    """MNEME_REPLAY_COUNTERS as a bool, or None when it is unset or empty."""
+    raw = os.environ.get("MNEME_REPLAY_COUNTERS", "").strip().lower()
+    if raw == "":
+        return None
+    if raw in _COUNTER_TRUE:
+        return True
+    if raw in _COUNTER_FALSE:
+        return False
+    raise CounterSettingsError(
+        "MNEME_REPLAY_COUNTERS must be one of 1/0, true/false, on/off; "
+        f"got {raw!r}"
+    )
+
+
+def _resolve_counters(flag: Optional[bool] = None) -> bool:
+    """
+    Decide whether the hardware-counter pass runs.
+
+    ``flag`` is the --counters/--no-counters value (None when not given). The
+    environment variable MNEME_REPLAY_COUNTERS is the other source. If both are
+    set and disagree this raises CounterSettingsError. Off by default, and off
+    with a warning when the profile library cannot collect counters.
+    """
+    env = _counters_env()
+    if flag is not None and env is not None and flag != env:
+        raise CounterSettingsError(
+            f"{'--counters' if flag else '--no-counters'} conflicts with "
+            f"MNEME_REPLAY_COUNTERS={os.environ['MNEME_REPLAY_COUNTERS']}"
+        )
+    requested = flag if flag is not None else env
+    if not requested:
+        return False
+    if not counters_available():
+        logger.warning("Counters were requested, but this build cannot collect them")
+        return False
+    return True
 
 
 class BaseExecutor:
@@ -126,7 +173,9 @@ class BaseExecutor:
         warmup: int = 2,
         short_circuit: bool = False,
         pass_plugins: Sequence[str] = (),
+        counters: Optional[bool] = None,
     ):
+        self._counters = _resolve_counters(counters)
         self.record_db = record_db
         self.device_id = device_id
         with tracing.span(
@@ -485,6 +534,33 @@ class BaseExecutor:
             iterations,
         )
 
+    @cond_gpu_counter("counters")
+    def _run_counters(
+        self,
+        result: ExperimentResult,
+        config: ExperimentConfiguration,
+        kernel_name: str,
+        device_func: DeviceFunction,
+        iterations: int,
+    ) -> None:
+        """
+        Replay the kernel once more with a hardware-counter session open.
+
+        This is the last pass of a tracked run, after the warmup and timing
+        launches. The ``cond_gpu_counter`` decorator opens the session, stores
+        the per-launch counter values on ``result`` and prints them. It runs
+        separately from the timed pass because the Activity-based timing receives
+        no kernel records while a counter session is open.
+        """
+        device_func.profile(
+            config.grid,
+            config.block,
+            self._prologue._state,
+            self._epilogue._state,
+            config.shared_mem,
+            iterations,
+        )
+
     @tracing.traced("ir.build")
     def _build(
         self,
@@ -584,6 +660,20 @@ class BaseExecutor:
                 iterations,
                 profile=track,
             )
+
+            if track and self._counters:
+                # Last pass: after the warmup and timing launches.
+                try:
+                    self._run_counters(
+                        result,
+                        config,
+                        self.kernel_descr.kernel_name,
+                        device_func,
+                        self._iterations,
+                        counters=True,
+                    )
+                except RuntimeError as error:
+                    logger.error(f"Counter pass failed: {error}")
             if verify:
                 with tracing.span("verify.compare") as event:
                     result.verified = prologue == epilogue

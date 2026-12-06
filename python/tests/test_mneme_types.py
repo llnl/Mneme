@@ -208,3 +208,15 @@ def test_experiment_result_to_dict_from_dict_roundtrip_and_defaults():
     b = ExperimentResult()
     a.exec_time.append(1)
     assert b.exec_time == []
+
+
+def test_experiment_result_counters_default_and_roundtrip():
+    from mneme.mneme_types import ExperimentResult
+
+    assert ExperimentResult().counters == {}
+    r = ExperimentResult(counters={"m": [1.0, 2.0]})
+    assert ExperimentResult.from_dict(r.to_dict()).counters == {"m": [1.0, 2.0]}
+    # Results saved before this field existed still load.
+    old = ExperimentResult().to_dict()
+    old.pop("counters")
+    assert ExperimentResult.from_dict(old).counters == {}

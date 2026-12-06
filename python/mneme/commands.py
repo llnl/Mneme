@@ -37,7 +37,11 @@ from mneme.pass_plugins import add_pass_plugin_args
 from mneme.profile import init_profiler
 from mneme.proteus import jit
 from mneme.recorded_execution import RecordedExecution
-from mneme.replay_executor import BaseExecutor, noop_verifies_warning
+from mneme.replay_executor import (
+    BaseExecutor,
+    CounterSettingsError,
+    noop_verifies_warning,
+)
 from mneme.tuning.cli import add_tune_args, run_tune
 from mneme.utils import MnemeEncoder
 
@@ -767,6 +771,15 @@ class Replay(BaseExecutor):
 
         add_pass_plugin_args(parser)
 
+        parser.add_argument(
+            "--counters",
+            required=False,
+            action=argparse.BooleanOptionalAction,
+            default=None,
+            help="Collect hardware counters in a final pass. Must agree with "
+            "MNEME_REPLAY_COUNTERS if that is set",
+        )
+
         parser.set_defaults(func=Replay.run)
 
     def __init__(self, *args, **kwargs):
@@ -909,7 +922,11 @@ class Replay(BaseExecutor):
         kwargs = vars(args)
         kwargs.pop("command")
         kwargs.pop("func")
-        executor = Replay(**kwargs)
+        try:
+            executor = Replay(**kwargs)
+        except CounterSettingsError as e:
+            print(f"mneme: error: {e}", file=sys.stderr)
+            return 1
 
         # We currently link all LLVM IR modules together
         # NOTE: Does this break with externals on CUDA?
