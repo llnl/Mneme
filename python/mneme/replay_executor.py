@@ -68,19 +68,49 @@ def noop_verifies_warning(record_id: str) -> str:
     )
 
 
-def _counters_requested() -> bool:
-    """
-    Whether the hardware-counter pass is enabled (``MNEME_REPLAY_COUNTERS=1``).
+class CounterSettingsError(ValueError):
+    """The --counters flag and MNEME_REPLAY_COUNTERS disagree or are invalid."""
 
-    Off by default. Also off, with a warning, when the profile library cannot
-    collect counters.
+
+_COUNTER_TRUE = {"1", "true", "on"}
+_COUNTER_FALSE = {"0", "false", "off"}
+
+
+def _counters_env() -> Optional[bool]:
+    """MNEME_REPLAY_COUNTERS as a bool, or None when it is unset or empty."""
+    raw = os.environ.get("MNEME_REPLAY_COUNTERS", "").strip().lower()
+    if raw == "":
+        return None
+    if raw in _COUNTER_TRUE:
+        return True
+    if raw in _COUNTER_FALSE:
+        return False
+    raise CounterSettingsError(
+        "MNEME_REPLAY_COUNTERS must be one of 1/0, true/false, on/off; "
+        f"got {raw!r}"
+    )
+
+
+def _resolve_counters(flag: Optional[bool] = None) -> bool:
     """
-    if os.environ.get("MNEME_REPLAY_COUNTERS", "") != "1":
+    Decide whether the hardware-counter pass runs.
+
+    ``flag`` is the --counters/--no-counters value (None when not given). The
+    environment variable MNEME_REPLAY_COUNTERS is the other source. If both are
+    set and disagree this raises CounterSettingsError. Off by default, and off
+    with a warning when the profile library cannot collect counters.
+    """
+    env = _counters_env()
+    if flag is not None and env is not None and flag != env:
+        raise CounterSettingsError(
+            f"{'--counters' if flag else '--no-counters'} conflicts with "
+            f"MNEME_REPLAY_COUNTERS={os.environ['MNEME_REPLAY_COUNTERS']}"
+        )
+    requested = flag if flag is not None else env
+    if not requested:
         return False
     if not counters_available():
-        logger.warning(
-            "MNEME_REPLAY_COUNTERS=1, but this build cannot collect counters"
-        )
+        logger.warning("Counters were requested, but this build cannot collect them")
         return False
     return True
 
@@ -143,7 +173,9 @@ class BaseExecutor:
         warmup: int = 2,
         short_circuit: bool = False,
         pass_plugins: Sequence[str] = (),
+        counters: Optional[bool] = None,
     ):
+        self._counters = _resolve_counters(counters)
         self.record_db = record_db
         self.device_id = device_id
         with tracing.span(
@@ -629,7 +661,7 @@ class BaseExecutor:
                 profile=track,
             )
 
-            if track and _counters_requested():
+            if track and self._counters:
                 # Last pass: after the warmup and timing launches.
                 try:
                     self._run_counters(
