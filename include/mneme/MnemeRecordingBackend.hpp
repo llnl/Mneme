@@ -62,6 +62,23 @@ class RecordingBackend final : public RecorderBackend<VendorTypes> {
   // create the allocator we assume that the allocations go to the same device.
   int DeviceID = -1;
 
+  static LaunchOccurrence observeLaunch(DeviceStream_t Stream) {
+    // lambda in static instance so getDeviceCount is not
+    // called every time
+    static LaunchOccurrenceCounters Counters([] {
+      int Count = 0;
+      auto Result = MnemeDeviceRT::getDeviceCount(Count);
+      return Result == MnemeDeviceRT::DeviceSuccess ? Count : 0;
+    }());
+    
+    int Device = 0;
+    auto Result = MnemeDeviceRT::getLaunchDevice(Stream, Device);
+    return Counters.observe(
+        Result == MnemeDeviceRT::DeviceSuccess ? std::optional<int>(Device)
+                                              : std::nullopt,
+        reinterpret_cast<std::uintptr_t>(Stream));
+  }
+
   PageManager<VendorTypes> &getOrCreatePageManager() {
     if (PM)
       return *PM;
@@ -425,9 +442,11 @@ public:
   DeviceError_t rtLaunchKernel(const void *func, dim3 &GridDim, dim3 &BlockDim,
                                void **Args, size_t SharedMem,
                                DeviceStream_t Stream) override {
+    const auto Occurrence = observeLaunch(Stream);
     getOrCreatePageManager();
 
-    auto Launch = DB.registerLaunch(func, GridDim, BlockDim, SharedMem);
+    auto Launch =
+        DB.registerLaunch(func, GridDim, BlockDim, SharedMem, Occurrence);
     if (!Launch) {
       LOG_DEBUG("Kernel {} has no record", func);
       return launchKernel(func, GridDim, BlockDim, Args, SharedMem, Stream);
