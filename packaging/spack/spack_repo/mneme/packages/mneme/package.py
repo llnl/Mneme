@@ -30,7 +30,8 @@ class Mneme(CMakePackage, CudaPackage, ROCmPackage, PythonExtension):
     variant(
         "tune",
         default=True,
-        description="Enable the tune command for autotuning recorded kernels (requires +python).",
+        when="+python",
+        description="Enable the tune command for autotuning recorded kernels.",
     )
     variant(
         "tests",
@@ -68,11 +69,9 @@ class Mneme(CMakePackage, CudaPackage, ROCmPackage, PythonExtension):
         extends("python")
         depends_on("python@3.9:", type=("build", "run"))
 
-    with when("+python+tune"):
-        depends_on("py-optuna@4.4:", type=("build", "run"))
+        with when("+tune"):
+            depends_on("py-optuna@4.4:", type=("build", "run"))
 
-    with when("+python"):
-        # python tests
         with when("+tests"):
             depends_on("py-pytest@7.0:", type=("build", "run"))
             depends_on("py-pytest-mock@3.0:", type=("build", "run"))
