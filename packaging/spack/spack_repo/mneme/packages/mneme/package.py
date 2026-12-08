@@ -28,7 +28,7 @@ class Mneme(CMakePackage, CudaPackage, ROCmPackage, PythonExtension):
         description="Build Python bindings, CLI, profiling, and autotuning.",
     )
     variant(
-        "tuning",
+        "tune",
         default=True,
         description="Enable the tune command for autotuning recorded kernels (requires +python).",
     )
@@ -68,7 +68,7 @@ class Mneme(CMakePackage, CudaPackage, ROCmPackage, PythonExtension):
         extends("python")
         depends_on("python@3.9:", type=("build", "run"))
 
-    with when("+python+tuning"):
+    with when("+python+tune"):
         depends_on("py-optuna@4.4:", type=("build", "run"))
 
     with when("+python"):

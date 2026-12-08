@@ -1,5 +1,4 @@
 import argparse
-import importlib.util
 import multiprocessing
 
 try:
@@ -72,12 +71,10 @@ def main(argv=None):
     Record.set_cli_args(p_record)
     Config.set_cli_args(p_config)
 
-    # tune subcommand is enabled when its dependency is available
-    if importlib.util.find_spec("optuna") is not None:
-        p_tune = subparsers.add_parser(
-            "tune", parents=[], help="Tune a recorded kernel"
-        )
-        Tune.set_cli_args(p_tune)
+    p_tune = subparsers.add_parser(
+        "tune", parents=[], help="Tune a recorded kernel"
+    )
+    Tune.set_cli_args(p_tune)
 
     args = parser.parse_args(argv)
     verbosity = vars(args).pop("verbosity", None)

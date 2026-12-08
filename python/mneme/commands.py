@@ -558,7 +558,13 @@ class Tune:
 
     @staticmethod
     def set_cli_args(parser):
-        from mneme.tuning.cli import add_tune_args
+        try:
+            from mneme.tuning.cli import add_tune_args
+        except ModuleNotFoundError as exc:
+            if (exc.name or "").split(".")[0] != "optuna":
+                raise
+            parser.set_defaults(func=Tune.missing_optuna, parser=parser)
+            return
 
         add_tune_args(parser)
         parser.set_defaults(func=Tune.run, parser=parser)
@@ -568,6 +574,15 @@ class Tune:
         from mneme.tuning.cli import run_tune
 
         return run_tune(args, verbosity)
+
+    @staticmethod
+    def missing_optuna(args, verbosity):
+        print(
+            "mneme tune requires optuna, please install mneme with the tune extra "
+            "or install optuna, e.g. pip install mneme[tune]",
+            file=sys.stderr,
+        )
+        return 1
 
 
 class Replay(BaseExecutor):

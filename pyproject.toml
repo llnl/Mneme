@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-tuning = [
+tune = [
   "optuna>=4.4",
 ]
 test = [

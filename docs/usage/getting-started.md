@@ -20,7 +20,7 @@ For full installation details, see **[Usage → Install](install.md)**.
 git clone https://github.com/LLNL/Mneme.git
 cd Mneme
 export LLVM_INSTALL_DIR=${ROCM_PATH}
-MNEME_GPU_BACKEND=hip pip install -e ".[tuning]"
+MNEME_GPU_BACKEND=hip pip install -e ".[tune]"
 ```
 
 ### NVIDIA Systems
@@ -48,10 +48,10 @@ Once you have LLVM installed you can install Mneme as:
 git clone https://github.com/LLNL/Mneme.git
 cd Mneme
 export LLVM_INSTALL_DIR=$(llvm-config --prefix)
-MNEME_GPU_BACKEND=cuda pip install -e ".[tuning]"
+MNEME_GPU_BACKEND=cuda pip install -e ".[tune]"
 ```
 
-The `[tuning]` extra enables `mneme tune` and installs its dependencies. To skip it, install with `pip install -e .` instead.
+The `[tune]` extra enables `mneme tune` and installs its dependencies. To skip it, install with `pip install -e .` instead.
 
 
 ## Execute Example Code
