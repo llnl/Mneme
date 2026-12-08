@@ -2,6 +2,8 @@ import json
 
 import pytest
 
+pytest.importorskip("optuna", reason="tune tests need optuna")
+
 from mneme.mneme_types import ExperimentResult, dim3
 from mneme.tuning import session as tune_session
 from mneme.tuning.session import TuneOptions, TuningSession

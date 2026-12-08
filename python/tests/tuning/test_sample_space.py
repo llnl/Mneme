@@ -1,5 +1,7 @@
 import pytest
 
+pytest.importorskip("optuna", reason="tune tests need optuna")
+
 
 # Adjust this import to your real module path
 import mneme.tuning.search_space as mod

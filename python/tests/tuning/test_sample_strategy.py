@@ -1,5 +1,7 @@
 import pytest
 
+pytest.importorskip("optuna", reason="tune tests need optuna")
+
 import mneme.tuning.sample_strategy as mod
 
 

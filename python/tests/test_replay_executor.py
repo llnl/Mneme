@@ -9,8 +9,6 @@ from dataclasses import dataclass
 from pathlib import Path
 import pytest
 
-from mneme.tuning.session import classify_result
-
 
 MODULE_PATH = "mneme.replay_executor"
 
@@ -808,6 +806,10 @@ def test_tuneworker_process_payload_sets_timestamps_and_gpu_id(monkeypatch):
 
 
 def test_tuneworker_process_payload_reports_invalid_pipeline(monkeypatch):
+    classify_result = pytest.importorskip(
+        "mneme.tuning.session",
+        reason="tune tests need optuna",
+    ).classify_result
     mod = _reload_with_identity_decorators(monkeypatch)
 
     kernel = FakeKernelDescr()
