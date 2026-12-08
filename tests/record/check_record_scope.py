@@ -51,7 +51,7 @@ def check_case(
     assert result.returncode == 0, (name, result.stdout, result.stderr)
 
     found = {}
-    for path in directory.glob("*.json"):
+    for path in directory.glob("run-*/proc-*/*.json"):
         record = json.loads(path.read_text())
         kernel = "foo" if "foo<" in record["DemangledName"] else "bar"
         assert kernel not in found, (name, record["DemangledName"])
@@ -60,12 +60,12 @@ def check_case(
 
         iterations = []
         for dynamic_hash, instance in record["instances"].items():
-            prologue = (directory / instance["Prologue"]).read_bytes()
+            prologue = (path.parent / instance["Prologue"]).read_bytes()
             # Bytes snapshots end with the arguments. Both test kernels end
             # with an int iteration, preceded by its uint64 size.
             size, iteration = struct.unpack("<Qi", prologue[-12:])
             assert size == 4, (name, size)
-            assert (directory / instance["Epilogue"]).is_file()
+            assert (path.parent / instance["Epilogue"]).is_file()
             assert Path(instance["Prologue"]).name.endswith(f".{dynamic_hash}.mneme")
             assert Path(instance["Epilogue"]).name.endswith(f".{dynamic_hash}.mneme")
             iterations.append(iteration)

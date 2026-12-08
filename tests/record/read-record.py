@@ -102,7 +102,7 @@ def _parse_prologue_metadata(filename):
     return results
 
 data_dir = sys.argv[1] if len(sys.argv) > 1 else "."
-for fn in sorted(glob.glob(os.path.join(data_dir, "*.json"))):
+for fn in sorted(glob.glob(os.path.join(data_dir, "run-*", "proc-*", "*.json"))):
     with open(fn, "r") as fd:
         rr_data = json.load(fd)
     base_dir = Path(fn).resolve().parent

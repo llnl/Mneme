@@ -64,7 +64,7 @@ def main():
                     ]
                 },
             )
-            for database in directory.glob("*.json"):
+            for database in directory.glob("run-*/proc-*/*.json"):
                 records = json.loads(database.read_text())["instances"]
                 observed = sorted(r["Occurrences"] for r in records.values())
                 assert observed == sorted(occurrences), (name, observed, occurrences)
@@ -115,7 +115,7 @@ def main():
             {"foo": [1, 5], "bar": [1, 5]},
             policy={"defaults": {"skip": 1, "every": 2, "max_records": 2}},
         )
-        for database in directory.glob("*.json"):
+        for database in directory.glob("run-*/proc-*/*.json"):
             records = json.loads(database.read_text())["instances"]
             assert sorted(r["Occurrences"] for r in records.values()) == [2, 4]
 
@@ -124,7 +124,7 @@ def main():
             {"foo": [0], "bar": [0]},
             policy={"defaults": {"max_records": 1}},
         )
-        for database in directory.glob("*.json"):
+        for database in directory.glob("run-*/proc-*/*.json"):
             records = json.loads(database.read_text())["instances"]
             assert next(iter(records.values()))["Occurrences"] == 9
 
