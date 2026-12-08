@@ -19,6 +19,7 @@ It delegates all heavy lifting to lower-level Mneme components such as
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -558,13 +559,11 @@ class Tune:
 
     @staticmethod
     def set_cli_args(parser):
-        try:
-            from mneme.tuning.cli import add_tune_args
-        except ModuleNotFoundError as exc:
-            if (exc.name or "").split(".")[0] != "optuna":
-                raise
+        if importlib.util.find_spec("optuna") is None:
             parser.set_defaults(func=Tune.missing_optuna, parser=parser)
             return
+
+        from mneme.tuning.cli import add_tune_args
 
         add_tune_args(parser)
         parser.set_defaults(func=Tune.run, parser=parser)
