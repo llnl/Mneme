@@ -136,19 +136,118 @@ inline constexpr SnapshotHeader DiffV1{SnapshotKind::Diff, 1};
 inline constexpr SnapshotHeader DiffV2{SnapshotKind::Diff, 2};
 } // namespace snapshot_layout
 
-// Views into the mapped file stay valid for the lifetime of its reader.
-class SnapshotCursor {
-  llvm::StringRef Remaining;
-  bool Diff, AnnotationList;
+// One blob's changed ranges, decoded in file order as they are visited.
+class DiffRanges {
+  const char *Cur;
+  const char *End;
+  size_t Count;
+  size_t Extent;
 
-  template <typename F> void ranges(size_t Extent, F &&Visit) {
-    size_t Count = scalar<size_t>();
+public:
+  DiffRanges(const char *Begin, const char *End, size_t Count, size_t Extent)
+      : Cur(Begin), End(End), Count(Count), Extent(Extent) {}
+
+  // The number of ranges not yet visited.
+  size_t size() const { return Count; }
+  const char *position() const { return Cur; }
+
+  template <typename F> void forEach(F &&Visit) {
     for (size_t I = 0; I < Count; ++I) {
-      size_t Offset = scalar<size_t>(), Size = scalar<size_t>();
+      if (size_t(End - Cur) < 2 * sizeof(size_t))
+        LOG_FATAL("Truncated Mneme snapshot");
+      size_t Offset, Size;
+      std::memcpy(&Offset, Cur, sizeof(size_t));
+      std::memcpy(&Size, Cur + sizeof(size_t), sizeof(size_t));
+      Cur += 2 * sizeof(size_t);
       if (Offset > Extent || Size > Extent - Offset)
         LOG_FATAL("Snapshot diff range exceeds its allocation");
-      Visit(Offset, Size);
+      if (Size > size_t(End - Cur))
+        LOG_FATAL("Truncated Mneme snapshot");
+      Visit(Offset, llvm::StringRef(Cur, Size));
+      Cur += Size;
     }
+    Count = 0;
+  }
+};
+
+// Where a reader delivers allocation contents. The sink decides where blob
+// data lives; views into the file stay valid for the lifetime of the reader.
+template <DeviceVendors VendorTypes> class BlobSink {
+public:
+  using Blob = MnemeMemoryBlob<VendorTypes>;
+
+  virtual ~BlobSink() = default;
+
+  // Called by full snapshots for each allocation they contain.
+  virtual Blob &create(const BlobHeader &Header) = 0;
+  // The complete contents of a created blob; never called with no bytes.
+  virtual void fill(Blob &B, llvm::StringRef Contents) = 0;
+  // Called by diffs once per existing blob. Must visit every range.
+  virtual void patch(Blob &B, DiffRanges &Ranges) = 0;
+};
+
+// Keeps every blob's contents in host memory.
+template <DeviceVendors VendorTypes>
+class HostBlobSink final : public BlobSink<VendorTypes> {
+  using Blob = MnemeMemoryBlob<VendorTypes>;
+  BlobsByAddress<VendorTypes> &DeviceMemory;
+
+public:
+  explicit HostBlobSink(BlobsByAddress<VendorTypes> &DeviceMemory)
+      : DeviceMemory(DeviceMemory) {}
+
+  Blob &create(const BlobHeader &H) override {
+    return DeviceMemory.try_emplace(H.DevAddr, H.ActualSize, nullptr, H.Size)
+        .first->second;
+  }
+
+  void fill(Blob &B, llvm::StringRef Contents) override {
+    std::memcpy(B.getHostData(), Contents.data(), Contents.size());
+  }
+
+  void patch(Blob &B, DiffRanges &Ranges) override {
+    auto *Host = B.getHostData();
+    Ranges.forEach([&](size_t Offset, llvm::StringRef Bytes) {
+      if (!Bytes.empty())
+        std::memcpy(Host + Offset, Bytes.data(), Bytes.size());
+    });
+  }
+};
+
+// Bounds-checked decoding of a snapshot payload. Views into the mapped file
+// stay valid for the lifetime of its reader.
+class SnapshotCursor {
+  llvm::StringRef Remaining;
+
+public:
+  explicit SnapshotCursor(llvm::StringRef Payload) : Remaining(Payload) {}
+
+  bool empty() const { return Remaining.empty(); }
+
+  llvm::StringRef take(size_t Size) {
+    if (Size > Remaining.size())
+      LOG_FATAL("Truncated Mneme snapshot");
+
+    auto Bytes = Remaining.take_front(Size);
+    Remaining = Remaining.drop_front(Size);
+    return Bytes;
+  }
+
+  template <typename T> T scalar() {
+    const char *P = take(sizeof(T)).data();
+    return util::extractScalar<T>(P);
+  }
+
+  GlobalVarHeader globalHeader() {
+    auto Name = take(scalar<size_t>()).str();
+    auto Size = scalar<size_t>();
+    auto Addr = scalar<void *>();
+    return GlobalVarHeader{std::move(Name), Size, Addr};
+  }
+
+  BlobHeader blobHeader() {
+    const char *P = take(BlobHeader::serializedSize()).data();
+    return BlobHeader::read(P);
   }
 
   Metadata metadataRecord() {
@@ -159,10 +258,12 @@ class SnapshotCursor {
     return metadata::fromBuffer(Start);
   }
 
-  std::vector<MemoryAnnotation> annotations(size_t Size) {
-    if (!AnnotationList)
-      return {{{0, Size}, metadataRecord()}};
+  // A single metadata record describing the whole allocation.
+  std::vector<MemoryAnnotation> wholeBlobAnnotation(size_t Size) {
+    return {{{0, Size}, metadataRecord()}};
+  }
 
+  std::vector<MemoryAnnotation> annotationList() {
     std::vector<MemoryAnnotation> Result;
     size_t Count = scalar<size_t>();
     for (size_t I = 0; I < Count; ++I) {
@@ -173,72 +274,14 @@ class SnapshotCursor {
     return Result;
   }
 
-public:
-  SnapshotCursor(llvm::StringRef Payload, SnapshotHeader Header)
-      : Remaining(Payload), Diff(Header.Kind == SnapshotKind::Diff),
-        AnnotationList(Header.Version ==
-                       (Diff ? snapshot_layout::DiffV2.Version
-                             : snapshot_layout::BytesV1.Version)) {}
-
-  llvm::StringRef take(size_t Size) {
-    if (Size > Remaining.size())
-      LOG_FATAL("Truncated Mneme snapshot");
-
-    auto Bytes = Remaining.take_front(Size);
-    Remaining = Remaining.drop_front(Size);
-    return Bytes;
-  }
-  template <typename T> T scalar() {
-    const char *P = take(sizeof(T)).data();
-    return util::extractScalar<T>(P);
+  // A range count followed by that many (offset, size, bytes) ranges within
+  // Extent bytes. The caller visits them and then calls skipTo.
+  DiffRanges ranges(size_t Extent) {
+    size_t Count = scalar<size_t>();
+    return DiffRanges(Remaining.begin(), Remaining.end(), Count, Extent);
   }
 
-  template <typename F> void global(F &&Destination) {
-    auto Name = take(scalar<size_t>()).str();
-    auto Size = scalar<size_t>();
-    auto Addr = scalar<void *>();
-    auto *Dst = Destination(GlobalVarHeader{std::move(Name), Size, Addr});
-
-    auto Copy = [&](size_t Offset, size_t N) {
-      auto Data = take(N);
-      if (N)
-        std::memcpy(Dst + Offset, Data.data(), N);
-    };
-
-    if (Diff)
-      ranges(Size, Copy);
-    else
-      Copy(0, Size);
-  }
-
-  BlobHeader blobHeader() {
-    const char *P = take(BlobHeader::serializedSize()).data();
-    return BlobHeader::read(P);
-  }
-
-  template <typename F>
-  std::vector<MemoryAnnotation> blob(size_t Size, F &&Visit) {
-    auto Payload = [&](size_t Offset, size_t N) { Visit(Offset, take(N)); };
-    if (Diff) {
-      auto Annotations = annotations(Size);
-      ranges(Size, Payload);
-      return Annotations;
-    }
-
-    Payload(0, Size);
-    return annotations(Size);
-  }
-
-  template <typename F> void args(F &&Visit) {
-    if (!Diff) {
-      size_t Count = scalar<size_t>();
-      for (size_t I = 0; I < Count; ++I)
-        Visit(take(scalar<size_t>()));
-    }
-
-    if (!Remaining.empty() && AnnotationList)
-      LOG_FATAL("Unexpected trailing bytes in snapshot");
-  }
+  void skipTo(const char *Position) { take(Position - Remaining.data()); }
 };
 
 // Loads a base prologue snapshot on demand for readers that need one.
@@ -256,86 +299,22 @@ private:
   std::string Filename;
 };
 
-// Device replay and host-side inspection use the same versioned decoder.
+// An opened snapshot file. Each subclass decodes one on-disk layout.
 template <DeviceVendors VendorTypes> class SnapshotReader {
-  using Blob = MnemeMemoryBlob<VendorTypes>;
-  std::unique_ptr<llvm::MemoryBuffer> Buffer;
-  size_t PayloadOffset;
-  SnapshotHeader Header;
-
 public:
-  SnapshotReader(std::unique_ptr<llvm::MemoryBuffer> Buffer, size_t Offset,
-                 SnapshotHeader Header)
-      : Buffer(std::move(Buffer)), PayloadOffset(Offset), Header(Header) {}
-  bool requiresBaseSnapshot() const {
-    return Header.Kind == SnapshotKind::Diff;
-  }
+  SnapshotReader(std::unique_ptr<llvm::MemoryBuffer> Buffer,
+                 size_t PayloadOffset)
+      : Buffer(std::move(Buffer)), PayloadOffset(PayloadOffset) {}
+  virtual ~SnapshotReader() = default;
 
-  // A diff starts with a private copy of its base. The caller owns the storage
-  // policy for blob backing and consumes file payloads while File is alive.
-  template <typename CreateBlob, typename LoadPayload>
-  void readInto(Snapshot<VendorTypes> &Snap, CreateBlob Create,
-                LoadPayload Load) const {
-    SnapshotCursor In(Buffer->getBuffer().drop_front(PayloadOffset), Header);
-    const bool Diff = requiresBaseSnapshot();
-    
-    auto Count = In.scalar<size_t>();
-    if (Diff && Count != Snap.GlobalVars.size())
-      LOG_FATAL("Diff global count differs from prologue");
-    for (size_t I = 0; I < Count; ++I)
-      In.global([&](const GlobalVarHeader &H) {
-        if (Diff) {
-          auto It = Snap.GlobalVars.find(H.Name);
-          if (It == Snap.GlobalVars.end())
-            LOG_FATAL("Diff global {} missing from prologue", H.Name);
-          auto &G = It->second;
-          if (G.VarSize != H.Size)
-            LOG_FATAL("Diff size mismatch for global {}", H.Name);
-          G.DevAddr = H.DevAddr;
-          return static_cast<uint8_t *>(G.HostAddr);
-        }
-        auto [It, New] = Snap.GlobalVars.try_emplace(H.Name, H.DevAddr, H.Size);
-        if (!New)
-          LOG_FATAL("Duplicate global {}", H.Name);
-        return static_cast<uint8_t *>(It->second.HostAddr);
-      });
+  // True if the snapshot only stores changes to a base snapshot.
+  virtual bool requiresBaseSnapshot() const = 0;
 
-    Count = In.scalar<size_t>();
-    if (Diff && Count != Snap.DeviceMemory.size())
-      LOG_FATAL("Diff allocation count differs from prologue");
-    for (size_t I = 0; I < Count; ++I) {
-      auto H = In.blobHeader();
-      auto It = Snap.DeviceMemory.find(H.DevAddr);
-
-      if (Diff && It == Snap.DeviceMemory.end())
-        LOG_FATAL("Diff allocation {} missing from prologue", H.DevAddr);
-      if (!Diff && It != Snap.DeviceMemory.end())
-        LOG_FATAL("Duplicate snapshot allocation");
-      if (H.Size > H.ActualSize)
-        LOG_FATAL("Snapshot payload exceeds its allocation");
-
-      auto &B = Diff ? It->second : Create(H);
-      if (B.getSize() != H.Size || B.getActualSize() != H.ActualSize)
-        LOG_FATAL("Diff allocation size differs from prologue");
-
-      auto Annotations =
-          In.blob(H.Size, [&](size_t Offset, llvm::StringRef Data) {
-            if (!Data.empty())
-              Load(B, Offset, Data);
-          });
-      if (!B.replaceAnnotations(std::move(Annotations)))
-        LOG_FATAL("Invalid allocation annotations");
-    }
-
-
-    In.args([&](llvm::StringRef Arg) {
-      auto &K = *Snap.KInfo;
-      K.KernelArgSizes.push_back(Arg.size());
-      K.ArgData.emplace_back();
-      const char *P = Arg.data();
-      K.setArgData(P, K.ArgData.size() - 1);
-    });
-  }
+  // A full snapshot adds its globals, blobs and arguments to Snap. A diff
+  // overlays its changes onto the base state already in Snap. Blob contents go
+  // to Sink while the file is mapped.
+  virtual void readInto(Snapshot<VendorTypes> &Snap,
+                        BlobSink<VendorTypes> &Sink) const = 0;
 
   Snapshot<VendorTypes>
   read(const std::string &KernelName,
@@ -346,20 +325,264 @@ public:
     else
       Snap.KInfo = std::make_shared<KernelInfo>(KernelName);
 
-    readInto(
-        Snap,
-        [&](BlobHeader H) -> Blob & {
-          return Snap.DeviceMemory
-              .try_emplace(H.DevAddr, H.ActualSize, nullptr, H.Size)
-              .first->second;
-        },
-        [](Blob &B, size_t Offset, llvm::StringRef Data) {
-          std::memcpy(B.getHostData() + Offset, Data.data(), Data.size());
-        });
+    HostBlobSink<VendorTypes> Sink(Snap.DeviceMemory);
+    readInto(Snap, Sink);
     return Snap;
+  }
+
+protected:
+  SnapshotCursor cursor() const {
+    return SnapshotCursor(Buffer->getBuffer().drop_front(PayloadOffset));
+  }
+
+private:
+  std::unique_ptr<llvm::MemoryBuffer> Buffer;
+  size_t PayloadOffset;
+};
+
+namespace snapshot_detail {
+
+// Section decoders shared by the readers. A helper decodes a section as it
+// appears in every layout that calls it. When a new layout changes a section,
+// add a new helper instead of changing one an older reader calls.
+
+inline void
+readGlobals(SnapshotCursor &In,
+            std::unordered_map<std::string, ReplayGlobalVar> &GlobalVars) {
+  auto Count = In.scalar<size_t>();
+  for (size_t I = 0; I < Count; ++I) {
+    auto H = In.globalHeader();
+    auto [It, New] = GlobalVars.try_emplace(H.Name, H.DevAddr, H.Size);
+    if (!New)
+      LOG_FATAL("Duplicate global {}", H.Name);
+    auto Contents = In.take(H.Size);
+    if (!Contents.empty())
+      std::memcpy(It->second.HostAddr, Contents.data(), Contents.size());
+  }
+}
+
+inline void
+patchGlobals(SnapshotCursor &In,
+             std::unordered_map<std::string, ReplayGlobalVar> &GlobalVars) {
+  auto Count = In.scalar<size_t>();
+  if (Count != GlobalVars.size())
+    LOG_FATAL("Diff global count differs from prologue");
+  for (size_t I = 0; I < Count; ++I) {
+    auto H = In.globalHeader();
+    auto It = GlobalVars.find(H.Name);
+    if (It == GlobalVars.end())
+      LOG_FATAL("Diff global {} missing from prologue", H.Name);
+    auto &G = It->second;
+    if (G.VarSize != H.Size)
+      LOG_FATAL("Diff size mismatch for global {}", H.Name);
+    G.DevAddr = H.DevAddr;
+
+    auto *Host = static_cast<uint8_t *>(G.HostAddr);
+    auto Ranges = In.ranges(H.Size);
+    Ranges.forEach([&](size_t Offset, llvm::StringRef Bytes) {
+      if (!Bytes.empty())
+        std::memcpy(Host + Offset, Bytes.data(), Bytes.size());
+    });
+    In.skipTo(Ranges.position());
+  }
+}
+
+inline void expectPayloadFits(const BlobHeader &H) {
+  if (H.Size > H.ActualSize)
+    LOG_FATAL("Snapshot payload exceeds its allocation");
+}
+
+template <DeviceVendors VendorTypes>
+void expectBlobSize(const MnemeMemoryBlob<VendorTypes> &B,
+                    const BlobHeader &H) {
+  if (B.getSize() != H.Size || B.getActualSize() != H.ActualSize)
+    LOG_FATAL("Diff allocation size differs from prologue");
+}
+
+template <DeviceVendors VendorTypes>
+MnemeMemoryBlob<VendorTypes> &
+createBlob(const BlobHeader &H, BlobsByAddress<VendorTypes> &DeviceMemory,
+           BlobSink<VendorTypes> &Sink) {
+  if (DeviceMemory.count(H.DevAddr))
+    LOG_FATAL("Duplicate snapshot allocation");
+  expectPayloadFits(H);
+  auto &B = Sink.create(H);
+  expectBlobSize(B, H);
+  return B;
+}
+
+template <DeviceVendors VendorTypes>
+void fillBlob(SnapshotCursor &In, const BlobHeader &H,
+              MnemeMemoryBlob<VendorTypes> &B, BlobSink<VendorTypes> &Sink) {
+  auto Contents = In.take(H.Size);
+  if (!Contents.empty())
+    Sink.fill(B, Contents);
+}
+
+template <DeviceVendors VendorTypes>
+MnemeMemoryBlob<VendorTypes> &
+existingBlob(const BlobHeader &H, BlobsByAddress<VendorTypes> &DeviceMemory) {
+  auto It = DeviceMemory.find(H.DevAddr);
+  if (It == DeviceMemory.end())
+    LOG_FATAL("Diff allocation {} missing from prologue", H.DevAddr);
+  expectPayloadFits(H);
+  expectBlobSize(It->second, H);
+  return It->second;
+}
+
+// Diff layouts store no byte length per blob, so only walking every range
+// finds where the next blob begins.
+template <DeviceVendors VendorTypes>
+void patchBlob(SnapshotCursor &In, const BlobHeader &H,
+               MnemeMemoryBlob<VendorTypes> &B, BlobSink<VendorTypes> &Sink) {
+  auto Ranges = In.ranges(H.Size);
+  Sink.patch(B, Ranges);
+  if (Ranges.size())
+    LOG_FATAL("Sink did not consume every diff range");
+  In.skipTo(Ranges.position());
+}
+
+template <DeviceVendors VendorTypes>
+void annotate(MnemeMemoryBlob<VendorTypes> &B,
+              std::vector<MemoryAnnotation> Annotations) {
+  if (!B.replaceAnnotations(std::move(Annotations)))
+    LOG_FATAL("Invalid allocation annotations");
+}
+
+inline void readArgs(SnapshotCursor &In, KernelInfo &K) {
+  auto Count = In.scalar<size_t>();
+  for (size_t I = 0; I < Count; ++I) {
+    auto Arg = In.take(In.scalar<size_t>());
+    K.KernelArgSizes.push_back(Arg.size());
+    K.ArgData.emplace_back();
+    const char *P = Arg.data();
+    K.setArgData(P, K.ArgData.size() - 1);
+  }
+}
+
+inline void expectPayloadEnd(const SnapshotCursor &In) {
+  if (!In.empty())
+    LOG_FATAL("Unexpected trailing bytes in snapshot");
+}
+
+} // namespace snapshot_detail
+
+template <DeviceVendors VendorTypes>
+class BytesReaderV0 final : public SnapshotReader<VendorTypes> {
+public:
+  using SnapshotReader<VendorTypes>::SnapshotReader;
+
+  static constexpr SnapshotHeader Layout = snapshot_layout::BytesV0;
+
+  bool requiresBaseSnapshot() const override { return false; }
+
+  void readInto(Snapshot<VendorTypes> &Snap,
+                BlobSink<VendorTypes> &Sink) const override {
+    using namespace snapshot_detail;
+    SnapshotCursor In = this->cursor();
+
+    readGlobals(In, Snap.GlobalVars);
+    auto Count = In.scalar<size_t>();
+    for (size_t I = 0; I < Count; ++I) {
+      auto H = In.blobHeader();
+      auto &B = createBlob(H, Snap.DeviceMemory, Sink);
+      fillBlob(In, H, B, Sink);
+      annotate(B, In.wholeBlobAnnotation(H.Size));
+    }
+    readArgs(In, *Snap.KInfo);
   }
 };
 
+// Each blob record carries an annotation list instead of a single metadata.
+template <DeviceVendors VendorTypes>
+class BytesReaderV1 final : public SnapshotReader<VendorTypes> {
+public:
+  using SnapshotReader<VendorTypes>::SnapshotReader;
+
+  static constexpr SnapshotHeader Layout = snapshot_layout::BytesV1;
+
+  bool requiresBaseSnapshot() const override { return false; }
+
+  void readInto(Snapshot<VendorTypes> &Snap,
+                BlobSink<VendorTypes> &Sink) const override {
+    using namespace snapshot_detail;
+    SnapshotCursor In = this->cursor();
+
+    readGlobals(In, Snap.GlobalVars);
+    auto Count = In.scalar<size_t>();
+    for (size_t I = 0; I < Count; ++I) {
+      auto H = In.blobHeader();
+      auto &B = createBlob(H, Snap.DeviceMemory, Sink);
+      fillBlob(In, H, B, Sink);
+      annotate(B, In.annotationList());
+    }
+    readArgs(In, *Snap.KInfo);
+    expectPayloadEnd(In);
+  }
+};
+
+// A diff stores only changed ranges, so the base snapshot's globals and blobs
+// must already be in Snap.
+template <DeviceVendors VendorTypes>
+class DiffReaderV1 final : public SnapshotReader<VendorTypes> {
+public:
+  using SnapshotReader<VendorTypes>::SnapshotReader;
+
+  static constexpr SnapshotHeader Layout = snapshot_layout::DiffV1;
+
+  bool requiresBaseSnapshot() const override { return true; }
+
+  void readInto(Snapshot<VendorTypes> &Snap,
+                BlobSink<VendorTypes> &Sink) const override {
+    using namespace snapshot_detail;
+    SnapshotCursor In = this->cursor();
+
+    patchGlobals(In, Snap.GlobalVars);
+    auto Count = In.scalar<size_t>();
+    if (Count != Snap.DeviceMemory.size())
+      LOG_FATAL("Diff allocation count differs from prologue");
+    for (size_t I = 0; I < Count; ++I) {
+      auto H = In.blobHeader();
+      auto &B = existingBlob(H, Snap.DeviceMemory);
+      auto Annotations = In.wholeBlobAnnotation(H.Size);
+      patchBlob(In, H, B, Sink);
+      annotate(B, std::move(Annotations));
+    }
+  }
+};
+
+// Each blob record carries an annotation list where version 1 carried a single
+// metadata.
+template <DeviceVendors VendorTypes>
+class DiffReaderV2 final : public SnapshotReader<VendorTypes> {
+public:
+  using SnapshotReader<VendorTypes>::SnapshotReader;
+
+  static constexpr SnapshotHeader Layout = snapshot_layout::DiffV2;
+
+  bool requiresBaseSnapshot() const override { return true; }
+
+  void readInto(Snapshot<VendorTypes> &Snap,
+                BlobSink<VendorTypes> &Sink) const override {
+    using namespace snapshot_detail;
+    SnapshotCursor In = this->cursor();
+
+    patchGlobals(In, Snap.GlobalVars);
+    auto Count = In.scalar<size_t>();
+    if (Count != Snap.DeviceMemory.size())
+      LOG_FATAL("Diff allocation count differs from prologue");
+    for (size_t I = 0; I < Count; ++I) {
+      auto H = In.blobHeader();
+      auto &B = existingBlob(H, Snap.DeviceMemory);
+      auto Annotations = In.annotationList();
+      patchBlob(In, H, B, Sink);
+      annotate(B, std::move(Annotations));
+    }
+    expectPayloadEnd(In);
+  }
+};
+
+// Every layout Mneme has ever written needs a row here.
 template <DeviceVendors VendorTypes> class SnapshotFormatRegistry {
 public:
   static std::unique_ptr<SnapshotReader<VendorTypes>>
@@ -371,14 +594,38 @@ public:
     if (!File)
       LOG_FATAL("Opening snapshot {}: {}", Filename, File.getError().message());
     auto [Header, Offset] = SnapshotHeader::parse((*File)->getBuffer());
-    for (auto Layout : {snapshot_layout::BytesV0, snapshot_layout::BytesV1,
-                        snapshot_layout::DiffV1, snapshot_layout::DiffV2})
-      if (Layout.Kind == Header.Kind && Layout.Version == Header.Version)
-        return std::make_unique<SnapshotReader<VendorTypes>>(std::move(*File),
-                                                             Offset, Header);
+
+    static constexpr Entry Table[] = {
+        entry<BytesReaderV0<VendorTypes>>(),
+        entry<BytesReaderV1<VendorTypes>>(),
+        entry<DiffReaderV1<VendorTypes>>(),
+        entry<DiffReaderV2<VendorTypes>>(),
+    };
+    for (const auto &E : Table)
+      if (E.Layout.Kind == Header.Kind && E.Layout.Version == Header.Version)
+        return E.Make(std::move(*File), Offset);
     LOG_FATAL(
         "Unsupported Mneme snapshot format in {}: kind {} version {}",
         Filename, static_cast<uint32_t>(Header.Kind), Header.Version);
+  }
+
+private:
+  using Factory = std::unique_ptr<SnapshotReader<VendorTypes>> (*)(
+      std::unique_ptr<llvm::MemoryBuffer>, size_t);
+
+  struct Entry {
+    SnapshotHeader Layout;
+    Factory Make;
+  };
+
+  template <typename ReaderT>
+  static std::unique_ptr<SnapshotReader<VendorTypes>>
+  make(std::unique_ptr<llvm::MemoryBuffer> Buffer, size_t PayloadOffset) {
+    return std::make_unique<ReaderT>(std::move(Buffer), PayloadOffset);
+  }
+
+  template <typename ReaderT> static constexpr Entry entry() {
+    return {ReaderT::Layout, &make<ReaderT>};
   }
 };
 

@@ -119,24 +119,70 @@ template <DeviceVendors V> class StateLoader {
       check(RT::DeviceCopy(Dst, Src, Size, RT::MemcpyDeviceToDeviceKind()));
   }
 
-  // A full snapshot allocates each destination once. A diff visits its
-  // changed ranges in file order and writes into existing destinations.
+  // Writes blob contents straight to device backing: a full snapshot uploads
+  // each allocation once, and a diff batches its changed ranges.
+  class DeviceSink final : public BlobSink<V> {
+    StateLoader &Loader;
+    BlobsByAddress<V> &DeviceMemory;
+
+  public:
+    DeviceSink(StateLoader &Loader, BlobsByAddress<V> &DeviceMemory)
+        : Loader(Loader), DeviceMemory(DeviceMemory) {}
+
+    Blob &create(const BlobHeader &H) override {
+      return DeviceMemory
+          .try_emplace(H.DevAddr, H.ActualSize, nullptr, H.Size,
+                       MemoryLocation::Device)
+          .first->second;
+    }
+
+    void fill(Blob &B, llvm::StringRef Contents) override {
+      Loader.upload(B.getDeviceData(), Contents);
+    }
+
+    void patch(Blob &B, DiffRanges &Ranges) override {
+      auto *Base = static_cast<uint8_t *>(B.getDeviceData());
+      Ranges.forEach([&](size_t Offset, llvm::StringRef Bytes) {
+        if (!Bytes.empty())
+          Loader.uploadDiff(Base + Offset, Bytes);
+      });
+    }
+  };
+
+  // Keeps one view per allocation until every recorded VA is reserved. Device
+  // backing and pinned staging may then be allocated anywhere else.
+  class PrologueSink final : public BlobSink<V> {
+    BlobsByAddress<V> &DeviceMemory;
+    std::vector<std::pair<Blob *, llvm::StringRef>> Payloads;
+
+  public:
+    explicit PrologueSink(BlobsByAddress<V> &DeviceMemory)
+        : DeviceMemory(DeviceMemory) {}
+
+    Blob &create(const BlobHeader &H) override {
+      return DeviceMemory.try_emplace(H.DevAddr, H).first->second;
+    }
+
+    void fill(Blob &B, llvm::StringRef Contents) override {
+      Payloads.emplace_back(&B, Contents);
+    }
+
+    void patch(Blob &, DiffRanges &) override {
+      LOG_FATAL("A diff cannot serve as a prologue");
+    }
+
+    void commit(StateLoader &Loader) {
+      for (auto &[B, Contents] : Payloads) {
+        B->allocateDeviceData();
+        Loader.upload(B->getDeviceData(), Contents);
+        copyDevice(B->getBlobAddr(), B->getDeviceData(), Contents.size());
+      }
+    }
+  };
+
   void readDevice(const SnapshotReader<V> &Reader, Snapshot<V> &Snap) {
-    Reader.readInto(
-        Snap,
-        [&](BlobHeader H) -> Blob & {
-          return Snap.DeviceMemory
-              .try_emplace(H.DevAddr, H.ActualSize, nullptr, H.Size,
-                           MemoryLocation::Device)
-              .first->second;
-        },
-        [&](Blob &B, size_t Offset, llvm::StringRef Data) {
-          auto *Dst = static_cast<uint8_t *>(B.getDeviceData()) + Offset;
-          if (Reader.requiresBaseSnapshot())
-            uploadDiff(Dst, Data);
-          else
-            upload(Dst, Data);
-        });
+    DeviceSink Sink(*this, Snap.DeviceMemory);
+    Reader.readInto(Snap, Sink);
     flushDiff();
   }
 
@@ -197,25 +243,12 @@ public:
     Snapshot<V> Snap;
     Snap.KInfo = std::make_shared<KernelInfo>(Name);
 
-    // Keep one view per allocation until every recorded VA is reserved.
-    // Device backing and pinned staging may then be allocated anywhere else.
-    std::vector<std::pair<Blob *, llvm::StringRef>> Payloads;
-    Reader->readInto(
-        Snap,
-        [&](BlobHeader H) -> Blob & {
-          return Snap.DeviceMemory.try_emplace(H.DevAddr, H).first->second;
-        },
-        [&](Blob &B, size_t, llvm::StringRef Data) {
-          Payloads.emplace_back(&B, Data);
-        });
-    
+    PrologueSink Sink(Snap.DeviceMemory);
+    Reader->readInto(Snap, Sink);
+
     auto Pro = std::make_unique<PrologueState<V>>(std::move(Snap));
     Pro->mapRecordedAddresses();
-    for (auto &[B, Data] : Payloads) {
-      B->allocateDeviceData();
-      upload(B->getDeviceData(), Data);
-      copyDevice(B->getBlobAddr(), B->getDeviceData(), Data.size());
-    }
+    Sink.commit(*this);
 
     return Pro;
   }
