@@ -136,16 +136,23 @@ template <DeviceVendors V> class StateLoader {
           .first->second;
     }
 
-    void fill(Blob &B, llvm::StringRef Contents) override {
+    void write(Blob &B, llvm::StringRef Contents) override {
       Loader.upload(B.getDeviceData(), Contents);
     }
 
-    void patch(Blob &B, DiffRanges &Ranges) override {
-      auto *Base = static_cast<uint8_t *>(B.getDeviceData());
-      Ranges.forEach([&](size_t Offset, llvm::StringRef Bytes) {
-        if (!Bytes.empty())
-          Loader.uploadDiff(Base + Offset, Bytes);
-      });
+    void writeScattered(llvm::ArrayRef<RangeWrite<V>> Writes) override {
+      // Consecutive writes usually target the same blob, and looking up its
+      // device address for each of millions of ranges is measurable.
+      Blob *Target = nullptr;
+      uint8_t *Base = nullptr;
+      for (const auto &W : Writes) {
+        if (W.Target != Target) {
+          Target = W.Target;
+          Base = static_cast<uint8_t *>(Target->getDeviceData());
+        }
+        Loader.uploadDiff(Base + W.Offset, W.Bytes);
+      }
+      Loader.flushDiff();
     }
   };
 
@@ -163,11 +170,11 @@ template <DeviceVendors V> class StateLoader {
       return DeviceMemory.try_emplace(H.DevAddr, H).first->second;
     }
 
-    void fill(Blob &B, llvm::StringRef Contents) override {
+    void write(Blob &B, llvm::StringRef Contents) override {
       Payloads.emplace_back(&B, Contents);
     }
 
-    void patch(Blob &, DiffRanges &) override {
+    void writeScattered(llvm::ArrayRef<RangeWrite<V>>) override {
       LOG_FATAL("A diff cannot serve as a prologue");
     }
 
@@ -183,7 +190,6 @@ template <DeviceVendors V> class StateLoader {
   void readDevice(const SnapshotReader<V> &Reader, Snapshot<V> &Snap) {
     DeviceSink Sink(*this, Snap.DeviceMemory);
     Reader.readInto(Snap, Sink);
-    flushDiff();
   }
 
   static Snapshot<V> clone(const PrologueState<V> &Pro) {

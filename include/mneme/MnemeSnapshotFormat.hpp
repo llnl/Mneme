@@ -136,38 +136,11 @@ inline constexpr SnapshotHeader DiffV1{SnapshotKind::Diff, 1};
 inline constexpr SnapshotHeader DiffV2{SnapshotKind::Diff, 2};
 } // namespace snapshot_layout
 
-// The changed ranges of one blob or global in a diff snapshot.
-class DiffRanges {
-  const char *Cur;
-  const char *End;
-  size_t Count;
-  size_t Extent;
-
-public:
-  DiffRanges(const char *Begin, const char *End, size_t Count, size_t Extent)
-      : Cur(Begin), End(End), Count(Count), Extent(Extent) {}
-
-  // Zero once forEach has visited every range.
-  size_t size() const { return Count; }
-  const char *position() const { return Cur; }
-
-  template <typename F> void forEach(F &&Visit) {
-    for (size_t I = 0; I < Count; ++I) {
-      if (size_t(End - Cur) < 2 * sizeof(size_t))
-        LOG_FATAL("Truncated Mneme snapshot");
-      size_t Offset, Size;
-      std::memcpy(&Offset, Cur, sizeof(size_t));
-      std::memcpy(&Size, Cur + sizeof(size_t), sizeof(size_t));
-      Cur += 2 * sizeof(size_t);
-      if (Offset > Extent || Size > Extent - Offset)
-        LOG_FATAL("Snapshot diff range exceeds its allocation");
-      if (Size > size_t(End - Cur))
-        LOG_FATAL("Truncated Mneme snapshot");
-      Visit(Offset, llvm::StringRef(Cur, Size));
-      Cur += Size;
-    }
-    Count = 0;
-  }
+// Bytes to copy into a blob, starting Offset bytes into it.
+template <DeviceVendors VendorTypes> struct RangeWrite {
+  MnemeMemoryBlob<VendorTypes> *Target;
+  size_t Offset;
+  llvm::StringRef Bytes;
 };
 
 // Stores the blobs a reader decodes in a backing store: host memory, device
@@ -182,10 +155,11 @@ public:
   // Adds a blob for one allocation of a full snapshot to the snapshot.
   virtual Blob &create(const BlobHeader &Header) = 0;
   // Stores a blob's complete contents. Never called with empty contents.
-  virtual void fill(Blob &B, llvm::StringRef Contents) = 0;
-  // Writes a diff's changed ranges into an existing blob. Must visit every
-  // range.
-  virtual void patch(Blob &B, DiffRanges &Ranges) = 0;
+  virtual void write(Blob &B, llvm::StringRef Contents) = 0;
+  // Copies many ranges into existing blobs, in list order, and finishes before
+  // returning. Never called with an empty range.
+  virtual void
+  writeScattered(llvm::ArrayRef<RangeWrite<VendorTypes>> Writes) = 0;
 };
 
 // Stores blobs in host memory.
@@ -203,16 +177,14 @@ public:
         .first->second;
   }
 
-  void fill(Blob &B, llvm::StringRef Contents) override {
+  void write(Blob &B, llvm::StringRef Contents) override {
     std::memcpy(B.getHostData(), Contents.data(), Contents.size());
   }
 
-  void patch(Blob &B, DiffRanges &Ranges) override {
-    auto *Host = B.getHostData();
-    Ranges.forEach([&](size_t Offset, llvm::StringRef Bytes) {
-      if (!Bytes.empty())
-        std::memcpy(Host + Offset, Bytes.data(), Bytes.size());
-    });
+  void writeScattered(llvm::ArrayRef<RangeWrite<VendorTypes>> Writes) override {
+    for (const auto &W : Writes)
+      std::memcpy(W.Target->getHostData() + W.Offset, W.Bytes.data(),
+                  W.Bytes.size());
   }
 };
 
@@ -225,9 +197,15 @@ public:
 
   bool empty() const { return Remaining.empty(); }
 
+  // Kept out of line so that take() is small enough to inline: diffs can hold
+  // millions of ranges, and each range calls take() three times.
+  [[noreturn]] LLVM_ATTRIBUTE_NOINLINE static void truncated() {
+    LOG_FATAL("Truncated Mneme snapshot");
+  }
+
   llvm::StringRef take(size_t Size) {
     if (Size > Remaining.size())
-      LOG_FATAL("Truncated Mneme snapshot");
+      truncated();
 
     auto Bytes = Remaining.take_front(Size);
     Remaining = Remaining.drop_front(Size);
@@ -276,14 +254,22 @@ public:
     return Result;
   }
 
-  // The next record's changed ranges, each within Extent bytes. After visiting
-  // them, call skipTo(position()) to continue reading past them.
-  DiffRanges ranges(size_t Extent) {
-    size_t Count = scalar<size_t>();
-    return DiffRanges(Remaining.begin(), Remaining.end(), Count, Extent);
+  // Calls Visit(Offset, Bytes) for each of the next record's changed ranges,
+  // failing on a range that does not fit in Extent bytes.
+  template <typename F> void forEachRange(size_t Extent, F &&Visit) {
+    // Visit may store to memory the compiler cannot tell apart from *this, so
+    // decode through a local copy that stays in registers.
+    SnapshotCursor In = *this;
+    size_t Count = In.scalar<size_t>();
+    for (size_t I = 0; I < Count; ++I) {
+      auto Offset = In.scalar<size_t>();
+      auto Size = In.scalar<size_t>();
+      if (Offset > Extent || Size > Extent - Offset)
+        LOG_FATAL("Snapshot diff range exceeds its allocation");
+      Visit(Offset, In.take(Size));
+    }
+    *this = In;
   }
-
-  void skipTo(const char *Position) { take(Position - Remaining.data()); }
 };
 
 // Loads a base prologue snapshot on demand for readers that need one.
@@ -381,12 +367,10 @@ patchGlobals(SnapshotCursor &In,
     G.DevAddr = H.DevAddr;
 
     auto *Host = static_cast<uint8_t *>(G.HostAddr);
-    auto Ranges = In.ranges(H.Size);
-    Ranges.forEach([&](size_t Offset, llvm::StringRef Bytes) {
+    In.forEachRange(H.Size, [&](size_t Offset, llvm::StringRef Bytes) {
       if (!Bytes.empty())
         std::memcpy(Host + Offset, Bytes.data(), Bytes.size());
     });
-    In.skipTo(Ranges.position());
   }
 }
 
@@ -419,7 +403,7 @@ void fillBlob(SnapshotCursor &In, const BlobHeader &H,
               MnemeMemoryBlob<VendorTypes> &B, BlobSink<VendorTypes> &Sink) {
   auto Contents = In.take(H.Size);
   if (!Contents.empty())
-    Sink.fill(B, Contents);
+    Sink.write(B, Contents);
 }
 
 template <DeviceVendors VendorTypes>
@@ -433,16 +417,46 @@ existingBlob(const BlobHeader &H, BlobsByAddress<VendorTypes> &DeviceMemory) {
   return It->second;
 }
 
-// A diff blob's ranges have no stored total length, so the cursor can only move
-// past them once the sink has visited them all.
+// Passes a diff's changed ranges to the sink in bounded lists. A diff can hold
+// millions of tiny ranges, and one list for all of them is slow to build.
+template <DeviceVendors VendorTypes> class ScatteredWrites {
+  static constexpr size_t MaxPending = 1 << 16;
+  BlobSink<VendorTypes> &Sink;
+  std::vector<RangeWrite<VendorTypes>> Pending;
+  size_t Count = 0;
+
+public:
+  explicit ScatteredWrites(BlobSink<VendorTypes> &Sink)
+      : Sink(Sink), Pending(MaxPending) {}
+
+  // Sets each field in place: building a temporary entry and copying it in
+  // stalls on every range.
+  void add(MnemeMemoryBlob<VendorTypes> &B, size_t Offset,
+           llvm::StringRef Bytes) {
+    auto &W = Pending[Count++];
+    W.Target = &B;
+    W.Offset = Offset;
+    W.Bytes = Bytes;
+    if (Count == MaxPending)
+      flush();
+  }
+
+  void flush() {
+    if (!Count)
+      return;
+    Sink.writeScattered(llvm::ArrayRef(Pending.data(), Count));
+    Count = 0;
+  }
+};
+
 template <DeviceVendors VendorTypes>
-void patchBlob(SnapshotCursor &In, const BlobHeader &H,
-               MnemeMemoryBlob<VendorTypes> &B, BlobSink<VendorTypes> &Sink) {
-  auto Ranges = In.ranges(H.Size);
-  Sink.patch(B, Ranges);
-  if (Ranges.size())
-    LOG_FATAL("Sink did not consume every diff range");
-  In.skipTo(Ranges.position());
+void writeRanges(SnapshotCursor &In, const BlobHeader &H,
+                 MnemeMemoryBlob<VendorTypes> &B,
+                 ScatteredWrites<VendorTypes> &Writes) {
+  In.forEachRange(H.Size, [&](size_t Offset, llvm::StringRef Bytes) {
+    if (!Bytes.empty())
+      Writes.add(B, Offset, Bytes);
+  });
 }
 
 template <DeviceVendors VendorTypes>
@@ -545,13 +559,15 @@ public:
     auto Count = In.scalar<size_t>();
     if (Count != Snap.DeviceMemory.size())
       LOG_FATAL("Diff allocation count differs from prologue");
+    ScatteredWrites<VendorTypes> Writes(Sink);
     for (size_t I = 0; I < Count; ++I) {
       auto H = In.blobHeader();
       auto &B = existingBlob(H, Snap.DeviceMemory);
       auto Annotations = In.wholeBlobAnnotation(H.Size);
-      patchBlob(In, H, B, Sink);
+      writeRanges(In, H, B, Writes);
       annotate(B, std::move(Annotations));
     }
+    Writes.flush();
   }
 };
 
@@ -575,14 +591,16 @@ public:
     auto Count = In.scalar<size_t>();
     if (Count != Snap.DeviceMemory.size())
       LOG_FATAL("Diff allocation count differs from prologue");
+    ScatteredWrites<VendorTypes> Writes(Sink);
     for (size_t I = 0; I < Count; ++I) {
       auto H = In.blobHeader();
       auto &B = existingBlob(H, Snap.DeviceMemory);
       auto Annotations = In.annotationList();
-      patchBlob(In, H, B, Sink);
+      writeRanges(In, H, B, Writes);
       annotate(B, std::move(Annotations));
     }
     expectPayloadEnd(In);
+    Writes.flush();
   }
 };
 
