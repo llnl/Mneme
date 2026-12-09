@@ -156,8 +156,9 @@ public:
   virtual Blob &create(const BlobHeader &Header) = 0;
   // Stores a blob's complete contents. Never called with empty contents.
   virtual void write(Blob &B, llvm::StringRef Contents) = 0;
-  // Copies many ranges into existing blobs, in list order, and finishes before
-  // returning. Never called with an empty range.
+  // Copies many ranges into existing blobs, in list order. The sink has taken
+  // the bytes by the time it returns, though storing them may complete later.
+  // Never called with an empty range.
   virtual void
   writeScattered(llvm::ArrayRef<RangeWrite<VendorTypes>> Writes) = 0;
 };
