@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <functional>
@@ -8,9 +10,11 @@
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/ADT/DenseSet.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/MD5.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/RandomNumberGenerator.h>
 #include <llvm/Support/raw_ostream.h>
 #include <memory>
 #include <mutex>
@@ -28,12 +32,14 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
 #include <string>
+#include <system_error>
 #include <sys/types.h>
 #include <type_traits>
 
 #include "mneme/DeviceTraits.hpp"
 #include "mneme/MnemeConfig.hpp"
 #include "mneme/MnemeKernelInfo.hpp"
+#include "mneme/MnemeLaunchOccurrence.hpp"
 #include "mneme/MnemeLLVMUtils.hpp"
 #include "mneme/MnemeLogger.hpp"
 #include "mneme/MnemeMemory.hpp"
@@ -51,6 +57,7 @@ struct LaunchHandle {
   uint64_t StaticHash;
   std::optional<uint64_t> DynamicHash;
   uint64_t LaunchIndex;
+  LaunchOccurrence Occurrence;
 };
 
 // Durations of an instance's timed launches, written as its TimeNs.
@@ -71,6 +78,7 @@ struct LaunchTimes {
 
 struct InstanceCapture {
   uint64_t LaunchIndex;
+  LaunchOccurrence Occurrence;
   std::string PrologueFn;
   std::string EpilogueFn;
   std::optional<uint64_t> LaunchTimeNs;
@@ -116,6 +124,12 @@ struct KernelInstance {
     instance["Prologue"] = Capture.PrologueFn;
     instance["Epilogue"] = Capture.EpilogueFn;
     instance["LaunchIndex"] = Capture.LaunchIndex;
+    instance["OccurrenceId"] = Capture.Occurrence.Id;
+    instance["DeviceId"] = Capture.Occurrence.DeviceId
+                               ? llvm::json::Value(*Capture.Occurrence.DeviceId)
+                               : llvm::json::Value(nullptr);
+    instance["StreamHandle"] =
+        "0x" + llvm::utohexstr(Capture.Occurrence.StreamHandle, true);
     instance["BlockDims"] = KernelInstance::toJSON(BlockDim);
     instance["GridDims"] = KernelInstance::toJSON(GridDim);
     instance["SharedMem"] = SharedMem;
@@ -392,9 +406,9 @@ public:
   }
 
   LaunchHandle registerLaunch(const dim3 &GridDim, const dim3 &BlockDim,
-                              uint64_t SharedMem) {
+                              uint64_t SharedMem, LaunchOccurrence Occurrence) {
     TotalLaunches++;
-    LaunchHandle Launch{StaticHash, std::nullopt, TotalLaunches};
+    LaunchHandle Launch{StaticHash, std::nullopt, TotalLaunches, Occurrence};
 
     auto DynamicHash = computeHash(GridDim, BlockDim, SharedMem);
     auto It = Instances.find(DynamicHash);
@@ -426,7 +440,7 @@ public:
   // Returns the epilogue capture to run after the launch completes.
   template <DeviceVendors VendorTypes>
   std::optional<std::function<void()>>
-  takeSnapshot(std::filesystem::path &MnemeDir, const void *Kernel,
+  takeSnapshot(const std::filesystem::path &MnemeDir, const void *Kernel,
                const LaunchHandle &Launch,
                BlobsByAddress<VendorTypes> &DeviceMemory, void **Args,
                typename DeviceTraits<VendorTypes>::DeviceStream_t Stream,
@@ -458,11 +472,14 @@ public:
       LOG_FATAL("Kernel metadata disappeared for counted kernel " + KName);
     const auto &GlobalVars = KInfo->getGlobals();
 
-    if (NumRecords == 0)
+    if (NumRecords == 0) {
+      std::filesystem::create_directories(MnemeDir);
       storeModule(MnemeDir.string(), *KInfo);
+    }
     NumRecords++;
     size_t CaptureIndex = Instance->Captures.size();
-    Instance->Captures.push_back({Launch.LaunchIndex, {}, {}, std::nullopt});
+    Instance->Captures.push_back(
+        {Launch.LaunchIndex, Launch.Occurrence, {}, {}, std::nullopt});
     std::string CaptureId =
         KernelInstance::captureId(DynamicHash, CaptureIndex);
 
@@ -498,7 +515,10 @@ public:
 };
 
 class RecordDatabase {
-  std::filesystem::path MnemeDirectory;
+  const std::string RunId = readRunId();
+  const std::string ProcessId = makeId();
+  const std::optional<int> Rank = Config::get().getRecordingRankPolicy().Rank;
+  const std::filesystem::path MnemeDirectory;
   llvm::DenseMap<uint64_t, KernelInstancesCollection> KernelRecords;
   llvm::DenseSet<uint64_t> FilteredKernels;
   // Launches are counted by kernel address, so only a kernel's first launch
@@ -508,12 +528,35 @@ class RecordDatabase {
   bool CopySource;
   KernelTimingType Timing;
 
+  static std::string makeId() {
+    // helper to create a uuid
+    std::array<uint8_t, 16> Bytes;
+    if (auto EC = llvm::getRandomBytes(Bytes.data(), Bytes.size()))
+      throw std::system_error(EC, "Failed to generate a Mneme recording ID");
+    return llvm::toHex(Bytes, /*LowerCase=*/true);
+  }
+
+  static std::string readRunId() {
+    const char *Value = std::getenv("MNEME_RUN_ID");
+    if (!Value)
+      return makeId();
+
+    llvm::StringRef Id(Value);
+    if (Id.size() != 32 || Id.find_first_not_of("0123456789abcdef") !=
+                               llvm::StringRef::npos)
+      throw std::runtime_error(
+          "MNEME_RUN_ID must contain 32 lowercase hex digits");
+    
+    return Id.str();
+  }
+
 public:
   RecordDatabase(std::filesystem::path MnemeDirectory,
                  EpilogueSnapshotType EpilogueType, bool CopySource,
                  KernelTimingType Timing)
-      : MnemeDirectory(std::move(MnemeDirectory)), EpilogueType(EpilogueType),
-        CopySource(CopySource), Timing(Timing) {
+      : MnemeDirectory(MnemeDirectory / ("run-" + RunId) /
+                       ("proc-" + ProcessId)),
+        EpilogueType(EpilogueType), CopySource(CopySource), Timing(Timing) {
     // Logging here constructs the logger first so it outlives flush() at exit.
     LOG_DEBUG("Recording into {}", MnemeDirectory.string());
   }
@@ -529,6 +572,10 @@ public:
 
     auto JsonFilename = MnemeDirectory / (std::to_string(StaticHash) + ".json");
     auto JSONRecord = RecordPtr->toJSON(Timing);
+    JSONRecord["RunId"] = RunId;
+    JSONRecord["ProcessId"] = ProcessId;
+    JSONRecord["Rank"] =
+        Rank ? llvm::json::Value(*Rank) : llvm::json::Value(nullptr);
 
     std::error_code EC;
     llvm::raw_fd_ostream JsonOS(JsonFilename.string(), EC);
@@ -589,9 +636,10 @@ public:
   // Returns nothing when Kernel has no record, because the recording filter
   // rejects it or Proteus has no metadata for it.
   std::optional<LaunchHandle> registerLaunch(const void *Kernel,
-                                             const dim3 &GridDim,
-                                             const dim3 &BlockDim,
-                                             size_t SharedMem) {
+                                            const dim3 &GridDim,
+                                            const dim3 &BlockDim,
+                                            size_t SharedMem,
+                                            LaunchOccurrence Occurrence) {
     auto [It, Inserted] = CountedKernels.try_emplace(Kernel);
     if (Inserted) {
       auto KInfo = proteus::runtime::captureKernelMetadata(Kernel);
@@ -601,7 +649,7 @@ public:
     if (!It->second)
       return std::nullopt;
     return KernelRecords.find(*It->second)
-        ->second.registerLaunch(GridDim, BlockDim, SharedMem);
+        ->second.registerLaunch(GridDim, BlockDim, SharedMem, Occurrence);
   }
 
   template <DeviceVendors VendorTypes>

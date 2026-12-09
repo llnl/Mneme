@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -43,44 +44,36 @@ from mneme.utils import MnemeEncoder
 
 
 def _copy_or_move(sources, dest, move=False):
+    transfer = shutil.move if move else shutil.copy
     for s in sources:
         if not s.exists():
             continue
 
-        exec = RecordedExecution.from_json(str(s))
+        execution = RecordedExecution.from_json(str(s))
+        process_dir = dest / f"run-{execution.run_id}" / f"proc-{execution.process_id}"
+        json_fn = process_dir / s.name
+        if json_fn.resolve() == s.resolve():
+            continue
+        process_dir.mkdir(parents=True, exist_ok=True)
+
         new_ir_files = []
-        for ll in exec.llvm_files:
-            dest_ll = dest / Path(ll).name
-            if move:
-                shutil.move(ll, dest_ll)
-            else:
-                shutil.copy(ll, dest_ll)
+        for ll in execution.llvm_files:
+            dest_ll = process_dir / Path(ll).name
+            transfer(ll, dest_ll)
             new_ir_files.append(str(dest_ll))
 
-        exec.llvm_files = new_ir_files
+        execution.llvm_files = new_ir_files
 
-        for _, kernel in exec.items():
-            kfn = Path(kernel.prologue.fn)
-            dest_kfn = dest / kfn.name
-            if move:
-                shutil.move(kfn, dest_kfn)
-            else:
-                shutil.copy(kfn, dest_kfn)
-            kernel.prologue.fn = str(dest_kfn)
+        for _, kernel in execution.items():
+            for snapshot in (kernel.prologue, kernel.epilogue):
+                dest_snapshot = process_dir / Path(snapshot.fn).name
+                transfer(snapshot.fn, dest_snapshot)
+                snapshot.fn = str(dest_snapshot)
 
-            kfn = Path(kernel.epilogue.fn)
-            dest_kfn = dest / kfn.name
-            if move:
-                shutil.move(kfn, dest_kfn)
-            else:
-                shutil.copy(kfn, dest_kfn)
-            kernel.epilogue.fn = str(dest_kfn)
-
-        json_fn = dest / s.name
-        exec.to_json(str(json_fn))
+        execution.to_json(str(json_fn))
         if move:
             s.unlink()
-        return 0
+    return 0
 
 
 class Clean:
@@ -345,8 +338,8 @@ class Record:
             "-rdb",
             "--record-db-dir",
             dest="record_db_dir",
-            default=os.getcwd(),
-            help="Path to directory to store the recorded database(s) and memory snapshots",
+            default="record-db",
+            help="Root directory for recordings. Defaults to ./record-db.",
         )
         parser.add_argument(
             "--chunk-size",
@@ -467,6 +460,9 @@ class Record:
 
         logger.debug(f"MNEME_DATA_DIR={str(record_db_dir)}")
         record_env["MNEME_DATA_DIR"] = str(record_db_dir)
+        run_id = uuid.uuid4().hex
+        record_env["MNEME_RUN_ID"] = run_id
+        logger.info("Recording run %s", record_db_dir / f"run-{run_id}")
 
         record_env["MNEME_EPILOGUE_TYPE"] = args.epilogue_format.lower()
 

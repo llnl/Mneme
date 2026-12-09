@@ -307,8 +307,10 @@ public:
   }
 
   std::filesystem::path getDataDirectory() const {
-    auto Dir = MnemeDataDir.value_or(std::filesystem::current_path().string());
-    std::filesystem::path Path(Dir);
+    if (!MnemeDataDir)
+      return std::filesystem::current_path() / "record-db";
+    
+    std::filesystem::path Path(*MnemeDataDir);
     if (!std::filesystem::is_directory(Path)) {
       throw std::runtime_error("Path :" + Path.string() + " does not exist.\n");
     }
