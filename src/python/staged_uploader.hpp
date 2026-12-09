@@ -20,13 +20,13 @@ template <DeviceVendors V> class StagedUploader {
   void *Staging = nullptr;
   void *DeviceBatch = nullptr;
   size_t PayloadSize = 0;
-  uint32_t PatchCount = 0;
+  uint32_t RangeCount = 0;
 
   // Device descriptors use 32-bit offsets within a batch. Their destination
   // pointers still address the full allocation.
   size_t batchCapacity() const {
-    return std::min<size_t>(BufferSize, UINT32_MAX) / alignof(DiffPatch) *
-           alignof(DiffPatch);
+    return std::min<size_t>(BufferSize, UINT32_MAX) / alignof(DiffRange) *
+           alignof(DiffRange);
   }
 
   static void check(typename RT::DeviceError_t Status) {
@@ -47,7 +47,7 @@ public:
   }
 
   ~StagedUploader() {
-    if (PatchCount)
+    if (RangeCount)
       LOG_FATAL("Scattered ranges were queued but never flushed");
     if (DeviceBatch)
       (void)RT::DeviceFree(DeviceBatch);
@@ -80,7 +80,7 @@ public:
     const size_t Capacity = batchCapacity();
     // Keep large contiguous writes on the bulk-copy path. This also supports
     // staging buffers too small to hold a descriptor and one byte.
-    if (Capacity <= sizeof(DiffPatch) || Bytes.size() >= Capacity) {
+    if (Capacity <= sizeof(DiffRange) || Bytes.size() >= Capacity) {
       copy(Destination, Bytes);
       return;
     }
@@ -88,21 +88,21 @@ public:
     auto *Dst = static_cast<uint8_t *>(Destination);
     auto *Host = staging();
     while (!Bytes.empty()) {
-      size_t Free = Capacity - PayloadSize - PatchCount * sizeof(DiffPatch);
-      if (Free <= sizeof(DiffPatch)) {
+      size_t Free = Capacity - PayloadSize - RangeCount * sizeof(DiffRange);
+      if (Free <= sizeof(DiffRange)) {
         flush();
         Free = Capacity;
       }
       // Bound the work per group even when a range spans many device pages.
       auto Chunk =
-          Bytes.take_front(std::min<size_t>(4096, Free - sizeof(DiffPatch)));
-      DiffPatch Patch{Dst, static_cast<uint32_t>(PayloadSize),
+          Bytes.take_front(std::min<size_t>(4096, Free - sizeof(DiffRange)));
+      DiffRange Range{Dst, static_cast<uint32_t>(PayloadSize),
                       static_cast<uint32_t>(Chunk.size())};
       std::memcpy(Host + PayloadSize, Chunk.data(), Chunk.size());
       PayloadSize += Chunk.size();
-      ++PatchCount;
-      std::memcpy(Host + Capacity - PatchCount * sizeof(DiffPatch), &Patch,
-                  sizeof(Patch));
+      ++RangeCount;
+      std::memcpy(Host + Capacity - RangeCount * sizeof(DiffRange), &Range,
+                  sizeof(Range));
       Dst += Chunk.size();
       Bytes = Bytes.drop_front(Chunk.size());
     }
@@ -110,11 +110,11 @@ public:
 
   // Writes every queued range to device memory.
   void flush() {
-    if (!PatchCount)
+    if (!RangeCount)
       return;
     const size_t Capacity = batchCapacity();
-    const size_t TableSize = PatchCount * sizeof(DiffPatch);
-    const size_t Alignment = alignof(DiffPatch);
+    const size_t TableSize = RangeCount * sizeof(DiffRange);
+    const size_t Alignment = alignof(DiffRange);
     const size_t TableOffset =
         (PayloadSize + Alignment - 1) / Alignment * Alignment;
     // The payload grows from the front and descriptors from the back. Close
@@ -129,10 +129,10 @@ public:
                          RT::MemcpyHostToDeviceKind()));
     auto *Device = static_cast<uint8_t *>(DeviceBatch);
     scatterDiff(Device,
-                reinterpret_cast<const DiffPatch *>(Device + TableOffset),
-                PatchCount);
+                reinterpret_cast<const DiffRange *>(Device + TableOffset),
+                RangeCount);
     PayloadSize = 0;
-    PatchCount = 0;
+    RangeCount = 0;
   }
 };
 
