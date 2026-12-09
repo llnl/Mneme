@@ -136,7 +136,7 @@ inline constexpr SnapshotHeader DiffV1{SnapshotKind::Diff, 1};
 inline constexpr SnapshotHeader DiffV2{SnapshotKind::Diff, 2};
 } // namespace snapshot_layout
 
-// One blob's changed ranges, decoded in file order as they are visited.
+// The changed ranges of one blob or global in a diff snapshot.
 class DiffRanges {
   const char *Cur;
   const char *End;
@@ -147,7 +147,7 @@ public:
   DiffRanges(const char *Begin, const char *End, size_t Count, size_t Extent)
       : Cur(Begin), End(End), Count(Count), Extent(Extent) {}
 
-  // The number of ranges not yet visited.
+  // Zero once forEach has visited every range.
   size_t size() const { return Count; }
   const char *position() const { return Cur; }
 
@@ -170,23 +170,25 @@ public:
   }
 };
 
-// Where a reader delivers allocation contents. The sink decides where blob
-// data lives; views into the file stay valid for the lifetime of the reader.
+// Stores the blobs a reader decodes in a backing store: host memory, device
+// memory, or a deferred upload. The bytes it receives point into the mapped
+// file, so a sink that keeps them must not outlive the reader.
 template <DeviceVendors VendorTypes> class BlobSink {
 public:
   using Blob = MnemeMemoryBlob<VendorTypes>;
 
   virtual ~BlobSink() = default;
 
-  // Called by full snapshots for each allocation they contain.
+  // Adds a blob for one allocation of a full snapshot to the snapshot.
   virtual Blob &create(const BlobHeader &Header) = 0;
-  // The complete contents of a created blob; never called with no bytes.
+  // Stores a blob's complete contents. Never called with empty contents.
   virtual void fill(Blob &B, llvm::StringRef Contents) = 0;
-  // Called by diffs once per existing blob. Must visit every range.
+  // Writes a diff's changed ranges into an existing blob. Must visit every
+  // range.
   virtual void patch(Blob &B, DiffRanges &Ranges) = 0;
 };
 
-// Keeps every blob's contents in host memory.
+// Stores blobs in host memory.
 template <DeviceVendors VendorTypes>
 class HostBlobSink final : public BlobSink<VendorTypes> {
   using Blob = MnemeMemoryBlob<VendorTypes>;
@@ -214,8 +216,7 @@ public:
   }
 };
 
-// Bounds-checked decoding of a snapshot payload. Views into the mapped file
-// stay valid for the lifetime of its reader.
+// Reads a snapshot payload field by field, failing on a truncated file.
 class SnapshotCursor {
   llvm::StringRef Remaining;
 
@@ -251,14 +252,15 @@ public:
   }
 
   Metadata metadataRecord() {
-    // Validate the variable-length tag before calling the metadata decoder.
+    // metadata::fromBuffer does no bounds checks, so take the whole record
+    // first.
     size_t Prefix = metadata::serializedSize(Metadata{}) - sizeof(size_t);
     const char *Start = take(Prefix).data();
     take(scalar<size_t>());
     return metadata::fromBuffer(Start);
   }
 
-  // A single metadata record describing the whole allocation.
+  // Older layouts store one metadata record that covers the whole allocation.
   std::vector<MemoryAnnotation> wholeBlobAnnotation(size_t Size) {
     return {{{0, Size}, metadataRecord()}};
   }
@@ -274,8 +276,8 @@ public:
     return Result;
   }
 
-  // A range count followed by that many (offset, size, bytes) ranges within
-  // Extent bytes. The caller visits them and then calls skipTo.
+  // The next record's changed ranges, each within Extent bytes. After visiting
+  // them, call skipTo(position()) to continue reading past them.
   DiffRanges ranges(size_t Extent) {
     size_t Count = scalar<size_t>();
     return DiffRanges(Remaining.begin(), Remaining.end(), Count, Extent);
@@ -312,7 +314,7 @@ public:
 
   // A full snapshot adds its globals, blobs and arguments to Snap. A diff
   // overlays its changes onto the base state already in Snap. Blob contents go
-  // to Sink while the file is mapped.
+  // to Sink; globals and arguments go straight into Snap.
   virtual void readInto(Snapshot<VendorTypes> &Snap,
                         BlobSink<VendorTypes> &Sink) const = 0;
 
@@ -342,9 +344,10 @@ private:
 
 namespace snapshot_detail {
 
-// Section decoders shared by the readers. A helper decodes a section as it
-// appears in every layout that calls it. When a new layout changes a section,
-// add a new helper instead of changing one an older reader calls.
+// Section decoders shared by the readers. Old recordings depend on these, and
+// on SnapshotCursor, BlobHeader::read and metadata::fromBuffer, staying exactly
+// as they are. When a new layout changes a section, add a new helper instead of
+// editing one an older reader calls.
 
 inline void
 readGlobals(SnapshotCursor &In,
@@ -430,8 +433,8 @@ existingBlob(const BlobHeader &H, BlobsByAddress<VendorTypes> &DeviceMemory) {
   return It->second;
 }
 
-// Diff layouts store no byte length per blob, so only walking every range
-// finds where the next blob begins.
+// A diff blob's ranges have no stored total length, so the cursor can only move
+// past them once the sink has visited them all.
 template <DeviceVendors VendorTypes>
 void patchBlob(SnapshotCursor &In, const BlobHeader &H,
                MnemeMemoryBlob<VendorTypes> &B, BlobSink<VendorTypes> &Sink) {
@@ -493,7 +496,8 @@ public:
   }
 };
 
-// Each blob record carries an annotation list instead of a single metadata.
+// Like version 0, but each blob carries a list of annotations instead of one
+// metadata record, and trailing bytes are rejected.
 template <DeviceVendors VendorTypes>
 class BytesReaderV1 final : public SnapshotReader<VendorTypes> {
 public:
@@ -551,8 +555,8 @@ public:
   }
 };
 
-// Each blob record carries an annotation list where version 1 carried a single
-// metadata.
+// Like version 1, but each blob carries a list of annotations instead of one
+// metadata record, and trailing bytes are rejected.
 template <DeviceVendors VendorTypes>
 class DiffReaderV2 final : public SnapshotReader<VendorTypes> {
 public:

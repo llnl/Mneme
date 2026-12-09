@@ -119,8 +119,8 @@ template <DeviceVendors V> class StateLoader {
       check(RT::DeviceCopy(Dst, Src, Size, RT::MemcpyDeviceToDeviceKind()));
   }
 
-  // Writes blob contents straight to device backing: a full snapshot uploads
-  // each allocation once, and a diff batches its changed ranges.
+  // Stores blobs in device memory. Diff ranges are batched into a few
+  // transfers.
   class DeviceSink final : public BlobSink<V> {
     StateLoader &Loader;
     BlobsByAddress<V> &DeviceMemory;
@@ -149,8 +149,8 @@ template <DeviceVendors V> class StateLoader {
     }
   };
 
-  // Keeps one view per allocation until every recorded VA is reserved. Device
-  // backing and pinned staging may then be allocated anywhere else.
+  // Stores prologue blobs in device memory, but only in commit(), once the
+  // recorded addresses are reserved; allocating earlier could take one of them.
   class PrologueSink final : public BlobSink<V> {
     BlobsByAddress<V> &DeviceMemory;
     std::vector<std::pair<Blob *, llvm::StringRef>> Payloads;
