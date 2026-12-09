@@ -21,11 +21,12 @@ classifiers = [
 ]
 dependencies = [
   "PyYAML>=6.0",
-  "optuna>=4.4",
-  "scipy",
 ]
 
 [project.optional-dependencies]
+tune = [
+  "optuna>=4.4",
+]
 test = [
   "pytest>=7.0",
   "pytest-mock>=3.0",

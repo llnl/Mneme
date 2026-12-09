@@ -19,6 +19,7 @@ It delegates all heavy lifting to lower-level Mneme components such as
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -38,7 +39,6 @@ from mneme.profile import init_profiler
 from mneme.proteus import jit
 from mneme.recorded_execution import RecordedExecution
 from mneme.replay_executor import BaseExecutor, noop_verifies_warning
-from mneme.tuning.cli import add_tune_args, run_tune
 from mneme.utils import MnemeEncoder
 
 
@@ -555,14 +555,33 @@ class Tune:
     Tune a recorded kernel using Mneme's in-process replay executor.
     """
 
+    # tuning dependencies are optional so the modules are imported lazily
+
     @staticmethod
     def set_cli_args(parser):
+        if importlib.util.find_spec("optuna") is None:
+            parser.set_defaults(func=Tune.missing_optuna, parser=parser)
+            return
+
+        from mneme.tuning.cli import add_tune_args
+
         add_tune_args(parser)
         parser.set_defaults(func=Tune.run, parser=parser)
 
     @staticmethod
     def run(args, verbosity):
+        from mneme.tuning.cli import run_tune
+
         return run_tune(args, verbosity)
+
+    @staticmethod
+    def missing_optuna(args, verbosity):
+        print(
+            "mneme tune requires optuna, please install mneme with the tune extra "
+            "or install optuna, e.g. pip install mneme[tune]",
+            file=sys.stderr,
+        )
+        return 1
 
 
 class Replay(BaseExecutor):

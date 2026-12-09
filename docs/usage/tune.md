@@ -16,7 +16,7 @@ You need:
 
 - A valid Mneme recording database file (`<static-hash>.json`)
 - A recorded kernel **instance id** (the *dynamic hash*, or `<dynamic-hash>-<n>` for a repeated recording of it) present in the database under `instances`
-- A working Mneme installation (see **[Usage → Install](install.md)**)
+- A working Mneme installation (see **[Usage → Install](install.md)**) with the `tune` extra (`pip install -e ".[tune]"`)
 
 ---
 
