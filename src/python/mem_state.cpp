@@ -32,12 +32,12 @@ MnemePy_openMemStates(const char *Name, const char *ProFile,
                       const char *EpiFile, size_t BufferSize,
                       MnemeDeviceMemStateRef *ProOut,
                       MnemeDeviceMemStateRef *EpiOut) {
-  StateLoader<Vendor> Loader(BufferSize);
-  auto Pro = ProOut ? Loader.prologue(Name, ProFile) : nullptr;
-  auto Epi =
-      EpiOut ? Loader.epilogue(Name, EpiFile, ProFile, Pro.get()) : nullptr;
-  Loader.finish();
-  
+  StagedUploader<Vendor> Uploader(BufferSize);
+  auto Pro = ProOut ? loadPrologue(Uploader, Name, ProFile) : nullptr;
+  auto Epi = EpiOut ? loadEpilogue(Uploader, Name, EpiFile, ProFile, Pro.get())
+                    : nullptr;
+  finishLoads<Vendor>();
+
   if (ProOut)
     *ProOut = wrap(Pro.release());
   if (EpiOut)
