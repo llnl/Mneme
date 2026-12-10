@@ -370,17 +370,6 @@ public:
     resetAnnotations();
   }
 
-  // Delay backing allocation until the recorded VA ranges have been mapped.
-  explicit MnemeMemoryBlob(BlobHeader H)
-      : ActualSize(H.ActualSize), BlobAddr(nullptr), Size(H.Size),
-        Data(0, MemoryLocation::Device), IsMapped(false) {
-    resetAnnotations();
-  }
-  
-  void allocateDeviceData() {
-    Data = MnemeBuffer<VendorTypes>(Size, MemoryLocation::Device);
-  }
-
   // Maps MapSize bytes of new device memory at exactly MapVA, owned by this
   // blob, and places the blob at VA inside it.
   MapStatus mapFixed(void *VA, void *MapVA, uint64_t MapSize,

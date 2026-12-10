@@ -56,38 +56,6 @@ public:
   }
 };
 
-// Stores prologue blobs in device memory, but only in commit(), once the
-// recorded addresses are reserved; allocating earlier could take one of them.
-template <DeviceVendors V> class PrologueSink final : public BlobSink<V> {
-  using Blob = MnemeMemoryBlob<V>;
-  BlobsByAddress<V> &DeviceMemory;
-  std::vector<std::pair<Blob *, llvm::StringRef>> Payloads;
-
-public:
-  explicit PrologueSink(BlobsByAddress<V> &DeviceMemory)
-      : DeviceMemory(DeviceMemory) {}
-
-  Blob &create(const BlobHeader &H) override {
-    return DeviceMemory.try_emplace(H.DevAddr, H).first->second;
-  }
-
-  void write(Blob &B, llvm::StringRef Contents) override {
-    Payloads.emplace_back(&B, Contents);
-  }
-
-  void writeScattered(llvm::ArrayRef<RangeWrite<V>>) override {
-    LOG_FATAL("A diff cannot serve as a prologue");
-  }
-
-  void commit(StagedUploader<V> &Uploader) {
-    for (auto &[B, Contents] : Payloads) {
-      B->allocateDeviceData();
-      Uploader.copy(B->getDeviceData(), Contents);
-      copyDevice<V>(B->getBlobAddr(), B->getDeviceData(), Contents.size());
-    }
-  }
-};
-
 template <DeviceVendors V>
 void readDevice(StagedUploader<V> &Uploader, const SnapshotReader<V> &Reader,
                 Snapshot<V> &Snap) {
@@ -140,12 +108,14 @@ loadPrologue(StagedUploader<V> &Uploader, const char *Name, const char *File) {
   Snapshot<V> Snap;
   Snap.KInfo = std::make_shared<KernelInfo>(Name);
 
-  detail::PrologueSink<V> Sink(Snap.DeviceMemory);
-  Reader->readInto(Snap, Sink);
+  detail::readDevice(Uploader, *Reader, Snap);
 
+  // The working copies keep the pristine state that each replay restores the
+  // recorded addresses from.
   auto Pro = std::make_unique<PrologueState<V>>(std::move(Snap));
   Pro->mapRecordedAddresses();
-  Sink.commit(Uploader);
+  for (const auto &[Addr, B] : Pro->getDeviceMemory())
+    detail::copyDevice<V>(B.getBlobAddr(), B.getDeviceData(), B.getSize());
 
   return Pro;
 }
