@@ -41,7 +41,7 @@ from mneme.device import get_device_arch, get_device_count, set_device
 from mneme.llvm._lib_path_config import MNEME_PASS_PLUGIN_LIB
 from mneme.llvm.buffer import MemBufferRef
 from mneme.llvm.module import ModuleRef, parse_assembly, parse_bitcode
-from mneme.mneme_logging import logger
+from mneme.mneme_logging import configure_replay_logging, logger
 from mneme.mneme_types import BuildStats, ExperimentConfiguration, ExperimentResult
 from mneme.pass_plugins import resolve_pass_plugins
 from mneme.proteus import jit
@@ -688,6 +688,7 @@ class TuneWorker(BaseExecutor):
         )
         os.dup2(fd_out, 1)  # 1 = stdout
         os.dup2(fd_out, 2)  # 2 = stderr
+        configure_replay_logging(None)
         worker = TuneWorker(
             record_db=record_db,
             record_id=record_id,

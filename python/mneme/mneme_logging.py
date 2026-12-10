@@ -9,25 +9,18 @@ _LEVELS = {
 }
 
 
-# Library logger: silent by default
+# Library logger: silent until a process configures it
 logger = logging.getLogger("mneme.replay")
 logger.addHandler(logging.NullHandler())  # avoids "No handler" warnings
 logger.propagate = False  # don't bubble up to root logger
 
 
 def configure_replay_logging(level_name: Union[str, None]) -> None:
-    """Attach a real handler only when -v is provided."""
-    if not level_name:
-        # Stay silent: leave only the NullHandler in place
-        return
-
-    level = _LEVELS[level_name.lower()]
+    """Log errors to stderr, or every message at ``level_name`` when -v is provided."""
     # Avoid double-adding if called twice
     if not any(isinstance(h, logging.StreamHandler) for h in logger.handlers):
         h = logging.StreamHandler()  # stderr by default
-        # Short, friendly format; tweak as you like
-        fmt = logging.Formatter("[mneme:%(levelname).1s] %(message)s")
-        h.setFormatter(fmt)
+        h.setFormatter(logging.Formatter("[mneme:%(levelname).1s] %(message)s"))
         logger.addHandler(h)
 
-    logger.setLevel(level)
+    logger.setLevel(_LEVELS[level_name.lower()] if level_name else logging.ERROR)
