@@ -19,8 +19,6 @@ template <DeviceVendors V> void copyDevice(void *Dst, void *Src, size_t Size) {
     check<V>(RT::DeviceCopy(Dst, Src, Size, RT::MemcpyDeviceToDeviceKind()));
 }
 
-// Stores blobs in device memory through the uploader, which batches diff
-// ranges into a few transfers.
 template <DeviceVendors V> class DeviceSink final : public BlobSink<V> {
   using Blob = MnemeMemoryBlob<V>;
   StagedUploader<V> &Uploader;
@@ -42,8 +40,6 @@ public:
   }
 
   void writeScattered(llvm::ArrayRef<RangeWrite<V>> Writes) override {
-    // Consecutive writes usually target the same blob, and looking up its
-    // device address for each of millions of ranges is measurable.
     Blob *Target = nullptr;
     uint8_t *Base = nullptr;
     for (const auto &W : Writes) {
@@ -71,20 +67,17 @@ template <DeviceVendors V> Snapshot<V> clone(const PrologueState<V> &Pro) {
   Snap.KInfo->KernelArgSizes = K.KernelArgSizes;
   Snap.KInfo->ArgData.resize(K.ArgData.size());
 
-  // copy arg data into clone
   for (size_t I = 0; I < K.ArgData.size(); ++I) {
     const char *P = reinterpret_cast<const char *>(K.ArgData[I].get());
     Snap.KInfo->setArgData(P, I);
   }
 
-  // copy globals into clone
   for (const auto &[Name, G] : Pro.getGlobalVars()) {
     auto &Copy =
         Snap.GlobalVars.try_emplace(Name, G.DevAddr, G.VarSize).first->second;
     std::memcpy(Copy.HostAddr, G.HostAddr, G.VarSize);
   }
 
-  // copy data d-to-d into clone
   for (const auto &[Addr, B] : Pro.getDeviceMemory()) {
     auto &Copy = Snap.DeviceMemory
                      .try_emplace(Addr, B.getActualSize(), nullptr, B.getSize(),
@@ -128,8 +121,6 @@ loadEpilogue(StagedUploader<V> &Uploader, const char *Name, const char *File,
   auto Reader = Registry::open(File);
   Snapshot<V> Snap;
   if (Reader->requiresBaseSnapshot() && Pro) {
-    // clone the prologue d-to-d to be faster
-    // then construct diff on device
     Snap = detail::clone(*Pro);
   } else {
     Snap.KInfo = std::make_shared<KernelInfo>(Name);

@@ -136,34 +136,26 @@ inline constexpr SnapshotHeader DiffV1{SnapshotKind::Diff, 1};
 inline constexpr SnapshotHeader DiffV2{SnapshotKind::Diff, 2};
 } // namespace snapshot_layout
 
-// Bytes to copy into a blob, starting Offset bytes into it.
 template <DeviceVendors VendorTypes> struct RangeWrite {
   MnemeMemoryBlob<VendorTypes> *Target;
   size_t Offset;
   llvm::StringRef Bytes;
 };
 
-// Stores the blobs a reader decodes in a backing store: host memory, device
-// memory, or a deferred upload. The bytes it receives point into the mapped
-// file, so a sink that keeps them must not outlive the reader.
+// Stores the blobs a reader decodes. The bytes point into the mapped file, so a
+// sink that keeps them must not outlive the reader.
 template <DeviceVendors VendorTypes> class BlobSink {
 public:
   using Blob = MnemeMemoryBlob<VendorTypes>;
 
   virtual ~BlobSink() = default;
 
-  // Adds a blob for one allocation of a full snapshot to the snapshot.
   virtual Blob &create(const BlobHeader &Header) = 0;
-  // Stores a blob's complete contents. Never called with empty contents.
   virtual void write(Blob &B, llvm::StringRef Contents) = 0;
-  // Copies many ranges into existing blobs, in list order. The sink has taken
-  // the bytes by the time it returns, though storing them may complete later.
-  // Never called with an empty range.
   virtual void
   writeScattered(llvm::ArrayRef<RangeWrite<VendorTypes>> Writes) = 0;
 };
 
-// Stores blobs in host memory.
 template <DeviceVendors VendorTypes>
 class HostBlobSink final : public BlobSink<VendorTypes> {
   using Blob = MnemeMemoryBlob<VendorTypes>;
@@ -198,8 +190,6 @@ public:
 
   bool empty() const { return Remaining.empty(); }
 
-  // Kept out of line so that take() is small enough to inline: diffs can hold
-  // millions of ranges, and each range calls take() three times.
   [[noreturn]] LLVM_ATTRIBUTE_NOINLINE static void truncated() {
     LOG_FATAL("Truncated Mneme snapshot");
   }
@@ -239,7 +229,6 @@ public:
     return metadata::fromBuffer(Start);
   }
 
-  // Older layouts store one metadata record that covers the whole allocation.
   std::vector<MemoryAnnotation> wholeBlobAnnotation(size_t Size) {
     return {{{0, Size}, metadataRecord()}};
   }
@@ -255,11 +244,9 @@ public:
     return Result;
   }
 
-  // Calls Visit(Offset, Bytes) for each of the next record's changed ranges,
-  // failing on a range that does not fit in Extent bytes.
   template <typename F> void forEachRange(size_t Extent, F &&Visit) {
-    // Visit may store to memory the compiler cannot tell apart from *this, so
-    // decode through a local copy that stays in registers.
+    // A local copy stays in registers even though Visit's stores may alias
+    // *this.
     SnapshotCursor In = *this;
     size_t Count = In.scalar<size_t>();
     for (size_t I = 0; I < Count; ++I) {
@@ -296,12 +283,9 @@ public:
       : Buffer(std::move(Buffer)), PayloadOffset(PayloadOffset) {}
   virtual ~SnapshotReader() = default;
 
-  // True if the snapshot only stores changes to a base snapshot.
   virtual bool requiresBaseSnapshot() const = 0;
 
-  // A full snapshot adds its globals, blobs and arguments to Snap. A diff
-  // overlays its changes onto the base state already in Snap. Blob contents go
-  // to Sink; globals and arguments go straight into Snap.
+  // A diff applies its changes to the base snapshot already in Snap.
   virtual void readInto(Snapshot<VendorTypes> &Snap,
                         BlobSink<VendorTypes> &Sink) const = 0;
 
@@ -418,8 +402,6 @@ existingBlob(const BlobHeader &H, BlobsByAddress<VendorTypes> &DeviceMemory) {
   return It->second;
 }
 
-// Passes a diff's changed ranges to the sink in bounded lists. A diff can hold
-// millions of tiny ranges, and one list for all of them is slow to build.
 template <DeviceVendors VendorTypes> class ScatteredWrites {
   static constexpr size_t MaxPending = 1 << 16;
   BlobSink<VendorTypes> &Sink;
@@ -430,8 +412,6 @@ public:
   explicit ScatteredWrites(BlobSink<VendorTypes> &Sink)
       : Sink(Sink), Pending(MaxPending) {}
 
-  // Sets each field in place: building a temporary entry and copying it in
-  // stalls on every range.
   void add(MnemeMemoryBlob<VendorTypes> &B, size_t Offset,
            llvm::StringRef Bytes) {
     auto &W = Pending[Count++];
@@ -540,8 +520,6 @@ public:
   }
 };
 
-// A diff stores only changed ranges, so the base snapshot's globals and blobs
-// must already be in Snap.
 template <DeviceVendors VendorTypes>
 class DiffReaderV1 final : public SnapshotReader<VendorTypes> {
 public:

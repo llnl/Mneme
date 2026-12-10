@@ -10,9 +10,7 @@
 
 namespace mneme {
 
-// Copies host bytes to device memory through a pinned buffer. Whole blobs go
-// over in bulk; scattered ranges are batched and written by one kernel per
-// flush.
+// Copies host bytes to device memory through a pinned buffer.
 template <DeviceVendors V> class StagedUploader {
   using RT = DeviceTraits<V>;
 
@@ -22,8 +20,6 @@ template <DeviceVendors V> class StagedUploader {
   size_t PayloadSize = 0;
   uint32_t RangeCount = 0;
 
-  // Device descriptors use 32-bit offsets within a batch. Their destination
-  // pointers still address the full allocation.
   size_t batchCapacity() const {
     return std::min<size_t>(BufferSize, UINT32_MAX) / alignof(DiffRange) *
            alignof(DiffRange);
@@ -41,8 +37,6 @@ template <DeviceVendors V> class StagedUploader {
   }
 
 public:
-  // A batch then holds many scattered pieces, each up to 4 KiB plus its
-  // record.
   static constexpr size_t MinBufferSize = 64 << 10;
 
   explicit StagedUploader(size_t BufferSize) : BufferSize(BufferSize) {
@@ -68,7 +62,6 @@ public:
     flush();
     auto *Host = staging();
 
-    // stream each chunk into the pinned buffer
     auto *Dst = static_cast<uint8_t *>(Destination);
     while (!Bytes.empty()) {
       auto Chunk = Bytes.take_front(BufferSize);
@@ -80,10 +73,9 @@ public:
     }
   }
 
-  // Queues a range for the next flush. Ranges must be disjoint.
+  // Ranges must be disjoint.
   void addScattered(void *Destination, llvm::StringRef Bytes) {
     const size_t Capacity = batchCapacity();
-    // Keep large contiguous writes on the bulk-copy path.
     if (Bytes.size() >= Capacity) {
       copy(Destination, Bytes);
       return;
@@ -97,7 +89,6 @@ public:
         flush();
         Free = Capacity;
       }
-      // Bound the work per group even when a range spans many device pages.
       auto Chunk =
           Bytes.take_front(std::min<size_t>(4096, Free - sizeof(DiffRange)));
       DiffRange Range{Dst, static_cast<uint32_t>(PayloadSize),
@@ -112,7 +103,6 @@ public:
     }
   }
 
-  // Writes every queued range to device memory.
   void flush() {
     if (!RangeCount)
       return;
@@ -121,8 +111,6 @@ public:
     const size_t Alignment = alignof(DiffRange);
     const size_t TableOffset =
         (PayloadSize + Alignment - 1) / Alignment * Alignment;
-    // The payload grows from the front and descriptors from the back. Close
-    // the gap before transferring a partially filled batch.
     auto *Host = staging();
     std::memmove(Host + TableOffset, Host + Capacity - TableSize, TableSize);
     if (!DeviceBatch)
