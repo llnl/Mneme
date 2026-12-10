@@ -3,10 +3,16 @@
 import argparse
 import re
 import sys
+from ctypes import c_size_t
+
+from .llvm import ffi
 
 # Experimentally found to be ideal on Mi300A loading from Lustre
 # other systems and software stacks may be different
 DEFAULT_BUFFER_SIZE = 32 << 20
+ffi.lib.MnemePy_minSnapshotBufferSize.argtypes = []
+ffi.lib.MnemePy_minSnapshotBufferSize.restype = c_size_t
+MIN_BUFFER_SIZE = ffi.lib.MnemePy_minSnapshotBufferSize()
 
 
 def buffer_bytes(value):
@@ -18,13 +24,15 @@ def buffer_bytes(value):
 
     scale = {"b": 1, "kib": 1 << 10, "mib": 1 << 20, "gib": 1 << 30}
     size = int(match[1]) * scale[(match[2] or "B").lower()]
-    if not 0 < size <= sys.maxsize:
-        raise ValueError("buffer size must be positive and fit in a signed pointer")
+    if not MIN_BUFFER_SIZE <= size <= sys.maxsize:
+        raise ValueError(
+            f"buffer size must be at least {MIN_BUFFER_SIZE >> 10}KiB and fit in a signed pointer"
+        )
     return size
 
 
 def add_buffer_size_arg(parser):
     parser.add_argument(
         "--buffer-size", type=buffer_bytes, default=argparse.SUPPRESS,
-        help="Size of the snapshot staging buffer, e.g. 4MiB (default: 32MiB)",
+        help=f"Size of the snapshot staging buffer, e.g. 4MiB (minimum: {MIN_BUFFER_SIZE >> 10}KiB, default: 32MiB)",
     )

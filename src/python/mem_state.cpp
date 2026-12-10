@@ -26,6 +26,10 @@ prologueAndEpilogue(MnemeDeviceMemStateRef v1, MnemeDeviceMemStateRef v2) {
 }
 
 extern "C" {
+API_EXPORT(size_t) MnemePy_minSnapshotBufferSize() {
+  return StagedUploader<Vendor>::MinBufferSize;
+}
+
 // A standalone epilogue can use ProFile as a diff base without mapping its VAs.
 API_EXPORT(void)
 MnemePy_openMemStates(const char *Name, const char *ProFile,
