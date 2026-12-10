@@ -108,6 +108,8 @@ From Python, `ExperimentResult.stages` maps each stage kind to its outcome
 (`status`, `result`, `error`), and the result fields of
 completed stages can be read directly, as in `result.verified` or
 `result.exec_time`.
+`result.failure_message` gives the error of a failed experiment wherever it
+happened: the top-level `error`, else the error of the failed stage.
 
 !!! warning "Deprecated flat result format"
     Mneme versions before stage chains wrote the result as one flat
