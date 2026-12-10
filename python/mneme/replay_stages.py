@@ -24,8 +24,8 @@ StageChain, default_stage_chain:
 
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, ClassVar, Dict, Iterator, Optional, Tuple
+from dataclasses import asdict, dataclass, field, is_dataclass
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, Iterator, Optional, Tuple
 
 from mneme import tracing
 from mneme.device import DeviceFunction, DeviceModule
@@ -231,9 +231,23 @@ class ReplayStage(ABC):
     def execute(self, experiment: ReplayExperiment) -> StageResult:
         """Build, launch, and measure the kernel; return this stage's result."""
 
-    def blocks_later_stages(self, result: StageResult) -> bool:
-        """Whether ``result`` means the stages after this one must not execute."""
-        return False
+    def passed(self, result: StageResult) -> bool:
+        """Whether ``result`` counts as a pass; a short-circuiting chain stops at a stage that did not pass."""
+        return True
+
+    def config(self) -> Dict[str, Any]:
+        """
+        The settings of this stage, recorded with its outcome.
+
+        Defaults to the dataclass fields of the stage; a stage that is not a
+        dataclass must override it.
+        """
+        if not is_dataclass(self):
+            raise TypeError(
+                f"{type(self).__name__} is not a dataclass; override "
+                "ReplayStage.config to report its settings"
+            )
+        return asdict(self)
 
 
 @dataclass(frozen=True)
@@ -243,15 +257,12 @@ class VerificationStage(ReplayStage):
 
     Attributes
     ----------
-    short_circuit : bool
-        Whether a failed verification cancels the stages after this one.
     record_build_stats : bool
         Whether the result reports the measurements of the verification build.
     """
 
     kind: ClassVar[str] = VerificationResult.kind
 
-    short_circuit: bool = False
     record_build_stats: bool = False
 
     def execute(self, experiment: ReplayExperiment) -> VerificationResult:
@@ -269,8 +280,8 @@ class VerificationStage(ReplayStage):
             noop_verifies=experiment.noop_verifies,
         )
 
-    def blocks_later_stages(self, result: VerificationResult) -> bool:
-        return self.short_circuit and not result.verified
+    def passed(self, result: VerificationResult) -> bool:
+        return result.verified
 
 
 @dataclass(frozen=True)
@@ -326,10 +337,13 @@ class ChainOutcome:
     last_artifact : BuildArtifact or None
         The build used by the last stage that built the kernel, or ``None``
         when no stage did.
+    chain : dict
+        The settings of the chain itself (see :meth:`StageChain.config`).
     """
 
     stages: Dict[str, StageOutcome]
     last_artifact: Optional[BuildArtifact]
+    chain: Dict[str, Any]
     errors: Dict[str, Exception] = field(default_factory=dict)
 
 
@@ -339,9 +353,9 @@ class StageChain:
     The ordered stages every experiment executes.
 
     Stages execute in order, each inside a trace span named
-    ``execution.<kind>``. A stage whose result blocks later stages (see
-    :meth:`ReplayStage.blocks_later_stages`) or that raises an exception stops
-    the chain; the stages after it are cancelled. An exception is logged and
+    ``execution.<kind>``. A stage that raises an exception stops the chain,
+    and so, when ``short_circuit`` is set, does a stage whose result did not
+    pass (see :meth:`ReplayStage.passed`); the stages after it are cancelled. An exception is logged and
     recorded as the stage's error, so it fails the experiment without ending
     the process that executes the chain.
 
@@ -349,9 +363,12 @@ class StageChain:
     ----------
     stages : tuple of ReplayStage
         The stages, at most one per kind.
+    short_circuit : bool
+        Whether a stage whose result did not pass cancels the stages after it.
     """
 
     stages: Tuple[ReplayStage, ...]
+    short_circuit: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "stages", tuple(self.stages))
@@ -370,6 +387,10 @@ class StageChain:
         for stage in self.stages:
             stage.prepare_process()
 
+    def config(self) -> Dict[str, Any]:
+        """The settings of the chain itself, recorded with each experiment result."""
+        return {"short_circuit": self.short_circuit}
+
     def execute(self, experiment: ReplayExperiment) -> ChainOutcome:
         """Execute the stages in order on ``experiment``."""
         outcomes: Dict[str, StageOutcome] = {}
@@ -377,10 +398,12 @@ class StageChain:
         stopped = False
         for position, stage in enumerate(self.stages):
             if stopped:
-                outcomes[stage.kind] = StageOutcome.cancelled(stage.kind)
+                outcomes[stage.kind] = StageOutcome.cancelled(
+                    stage.kind, stage.config()
+                )
                 continue
             try:
-                with tracing.span(f"execution.{stage.kind}", lambda: asdict(stage)):
+                with tracing.span(f"execution.{stage.kind}", stage.config):
                     result = stage.execute(experiment)
             except Exception as error:
                 logger.error(
@@ -391,22 +414,24 @@ class StageChain:
                 logger.debug("Traceback of the failed stage:", exc_info=True)
                 errors[stage.kind] = error
                 outcomes[stage.kind] = StageOutcome.failed(
-                    stage.kind, str(error) or type(error).__name__
+                    stage.kind, str(error) or type(error).__name__, stage.config()
                 )
                 stopped = True
                 continue
-            outcomes[stage.kind] = StageOutcome.completed(result)
-            if stage.blocks_later_stages(result):
+            outcomes[stage.kind] = StageOutcome.completed(result, stage.config())
+            if self.short_circuit and not stage.passed(result):
                 stopped = True
                 cancelled = [later.kind for later in self.stages[position + 1 :]]
                 if cancelled:
                     logger.warning(
                         f"The {stage.kind} stage of record "
                         f"{experiment.executor.record_id} under config "
-                        f"{experiment.config} blocks the later stages. "
+                        f"{experiment.config} did not pass. "
                         f"Cancelling: {', '.join(cancelled)}."
                     )
-        return ChainOutcome(outcomes, experiment.most_recent_artifact, errors)
+        return ChainOutcome(
+            outcomes, experiment.most_recent_artifact, self.config(), errors
+        )
 
 
 def default_stage_chain(
@@ -415,7 +440,8 @@ def default_stage_chain(
     """The chain Mneme executes by default: verification, then timing."""
     return StageChain(
         (
-            VerificationStage(short_circuit=short_circuit),
+            VerificationStage(),
             TimingStage(iterations=iterations, warmup=warmup),
-        )
+        ),
+        short_circuit=short_circuit,
     )

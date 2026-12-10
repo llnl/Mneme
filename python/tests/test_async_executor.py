@@ -534,7 +534,6 @@ def test_async_executor_rejects_ambiguous_run_options(run_options, message):
     [
         (VerificationStage(), "timing", "iterations"),
         (VerificationStage(), "timing", "warmup"),
-        (TimingStage(), "verification", "short_circuit"),
     ],
 )
 def test_async_executor_stage_attributes_need_their_stage(stage, missing_kind, attribute):
