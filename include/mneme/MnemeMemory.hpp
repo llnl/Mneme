@@ -160,29 +160,6 @@ template <DeviceVendors VendorTypes> class MnemeBuffer {
 
   void free() { release(std::exchange(Ptr, nullptr), Location); }
 
-  // Copies the bytes into new memory at Dest and frees the old memory.
-  void moveTo(MemoryLocation Dest) {
-    if (Location == Dest)
-      return;
-    void *NewPtr = allocate(Size, Dest);
-    if (Size) {
-      auto Kind = Dest == MemoryLocation::Device
-                      ? MnemeDeviceRT::MemcpyHostToDeviceKind()
-                      : MnemeDeviceRT::MemcpyDeviceToHostKind();
-      auto EC = MnemeDeviceRT::DeviceErrorCheck(
-          MnemeDeviceRT::DeviceCopy(NewPtr, Ptr, Size, Kind));
-      if (EC) {
-        release(NewPtr, Dest);
-        LOG_FATAL("Could not copy {} bytes to the {}: {}", Size,
-                  Dest == MemoryLocation::Device ? "device" : "host",
-                  EC.value());
-      }
-    }
-    free();
-    Ptr = NewPtr;
-    Location = Dest;
-  }
-
 public:
   explicit MnemeBuffer(uint64_t Size = 0,
                        MemoryLocation Where = MemoryLocation::Host)
@@ -210,8 +187,7 @@ public:
 
   uint8_t *hostData() const {
     if (Location != MemoryLocation::Host)
-      LOG_FATAL("Reading the host data of a buffer that was moved to the "
-                "device");
+      LOG_FATAL("Reading the host data of a buffer that is on the device");
     return static_cast<uint8_t *>(Ptr);
   }
 
@@ -220,9 +196,6 @@ public:
       LOG_FATAL("Reading the device data of a buffer that is on the host");
     return Ptr;
   }
-
-  void moveToDevice() { moveTo(MemoryLocation::Device); }
-  void moveToHost() { moveTo(MemoryLocation::Host); }
 };
 
 template <DeviceVendors VendorTypes> class MnemeMemoryBlob {
@@ -461,12 +434,6 @@ public:
   void setHostData(std::unique_ptr<uint8_t[]> HostData) {
     Data = MnemeBuffer<VendorTypes>(std::move(HostData), Size);
   }
-
-  // Moves the blob's recorded bytes from host to device memory.
-  void moveDataToDevice() { Data.moveToDevice(); }
-
-  // Moves the blob's recorded bytes from device to host memory.
-  void moveDataToHost() { Data.moveToHost(); }
 
   ~MnemeMemoryBlob() {
     if (BlobAddr != 0 && IsMapped) {
