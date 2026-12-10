@@ -1,14 +1,14 @@
 #pragma once
 
-#include "diff_scatter.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <llvm/ADT/StringRef.h>
 #include <mneme/DeviceTraits.hpp>
+#include <mneme/MnemeDiffScatter.hpp>
 #include <mneme/MnemeLogger.hpp>
 
-namespace mneme::python {
+namespace mneme {
 
 // Copies host bytes to device memory through a pinned buffer. Whole blobs go
 // over in bulk; scattered ranges are batched and written by one kernel per
@@ -140,4 +140,4 @@ public:
   }
 };
 
-} // namespace mneme::python
+} // namespace mneme

@@ -1,9 +1,9 @@
 #pragma once
 
-#include "staged_uploader.hpp"
 #include <mneme/MnemeReplay.hpp>
+#include <mneme/MnemeStagedUploader.hpp>
 
-namespace mneme::python {
+namespace mneme {
 
 namespace detail {
 
@@ -153,4 +153,4 @@ template <DeviceVendors V> void finishLoads() {
   detail::check<V>(DeviceTraits<V>::DeviceStreamSynchronize(nullptr));
 }
 
-} // namespace mneme::python
+} // namespace mneme
