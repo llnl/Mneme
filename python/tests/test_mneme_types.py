@@ -218,11 +218,13 @@ NESTED_RESULT = {
     "stages": {
         "verification": {
             "status": "completed",
+            "config": {},
             "verified": True,
             "noop_verifies": True,
         },
         "timing": {
             "status": "completed",
+            "config": {},
             "build": {
                 "preprocess_ir_time": 0.5,
                 "opt_time": 1.5,
@@ -266,16 +268,23 @@ def _load_flat(data):
 def _short_circuited_result():
     verification = VerificationResult(build=BuildStats(opt_time=1.0, obj_size=8))
     return ExperimentResult(
-        [verification, StageOutcome.cancelled("timing")]
+        [
+            StageOutcome.completed(verification, {"record_build_stats": True}),
+            StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
+        ],
+        chain={"short_circuit": True},
     )
 
 
 def _failed_stage_result():
     return ExperimentResult(
         [
-            StageOutcome.failed("verification", "invalid pass pipeline"),
-            StageOutcome.cancelled("timing"),
-        ]
+            StageOutcome.failed(
+                "verification", "invalid pass pipeline", {"record_build_stats": False}
+            ),
+            StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
+        ],
+        chain={"short_circuit": False},
     )
 
 
@@ -370,6 +379,7 @@ def test_experiment_result_nests_each_stage_build_in_its_entry(verification_buil
     if verification_build:
         expected["stages"]["verification"] = {
             "status": "completed",
+            "config": {},
             "build": {
                 "preprocess_ir_time": 1.0,
                 "opt_time": 2.0,
@@ -441,6 +451,7 @@ def test_experiment_result_nests_other_stage_kinds_under_their_kind():
     assert d["stages"] == {
         "counters": {
             "status": "completed",
+            "config": {},
             "build": {
                 "preprocess_ir_time": 0.0,
                 "opt_time": 0.0,
@@ -452,9 +463,9 @@ def test_experiment_result_nests_other_stage_kinds_under_their_kind():
     }
     assert ExperimentResult.from_dict(d).counters_obj_size == 8
 
-    d["stages"]["sampling"] = {"status": "cancelled"}
+    d["stages"]["sampling"] = {"status": "cancelled", "config": {"rate": 2}}
     assert ExperimentResult.from_dict(d).stages["sampling"] == StageOutcome.cancelled(
-        "sampling"
+        "sampling", {"rate": 2}
     )
     d["stages"]["sampling"] = {"status": "cancelled", "error": "boom"}
     with pytest.raises(TypeError, match="cancelled 'sampling' stage entry: error"):
@@ -492,7 +503,7 @@ def test_register_stage_result_rejects_colliding_names(field_name, taken_by):
             opt_time: float = 0.0
             build: Optional[BuildStats] = None
 
-    with pytest.raises(TypeError, match="keys of every stage entry: status"):
+    with pytest.raises(TypeError, match="keys of every stage entry: config, status"):
 
         @register_stage_result
         @dataclass
@@ -500,3 +511,4 @@ def test_register_stage_result_rejects_colliding_names(field_name, taken_by):
             kind: ClassVar[str] = "status"
 
             status: int = 0
+            config: int = 0

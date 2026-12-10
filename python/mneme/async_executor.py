@@ -16,7 +16,6 @@ from mneme.replay_stages import (
     ReplayStage,
     StageChain,
     TimingStage,
-    VerificationStage,
     default_stage_chain,
 )
 from mneme.mneme_types import ExperimentConfiguration, ExperimentResult
@@ -600,8 +599,8 @@ class AsyncReplayExecutor:
 
     @property
     def short_circuit(self) -> bool:
-        """Whether a failed verification cancels the later stages of the chain."""
-        return self._stage_of_type(VerificationStage).short_circuit
+        """Whether a stage that did not pass cancels the later stages of the chain."""
+        return self.stage_chain.short_circuit
 
     def _stage_of_type(self, stage_type: Type[ReplayStage]) -> ReplayStage:
         for stage in self.stage_chain.stages:

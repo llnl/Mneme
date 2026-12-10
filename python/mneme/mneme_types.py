@@ -232,7 +232,8 @@ class BuildStats:
 _BUILD_STAT_NAMES = tuple(f.name for f in fields(BuildStats))
 _EXPERIMENT_FIELDS = ("executed", "failed", "error", "start_time", "end_time", "gpu_id")
 _STAGES_KEY = "stages"
-_STAGE_ENTRY_KEYS = ("status", "error")
+_CHAIN_KEY = "chain"
+_STAGE_ENTRY_KEYS = ("status", "config", "error")
 _STAGE_RESULT_TYPES: Dict[str, type] = {}
 _STAGE_RESULT_ATTRIBUTE_OWNERS: Dict[str, type] = {}
 
@@ -375,7 +376,8 @@ def register_stage_result(cls):
     Apply it above ``@dataclass``. Only registered result kinds can be stored in
     an :class:`ExperimentResult` or loaded by :meth:`ExperimentResult.from_dict`.
     Defining the class raises ``TypeError`` if the kind is already registered,
-    if a field takes a name stage entries use (``status``, ``error``), if two
+    if a field takes a name stage entries use (``status``, ``config``,
+    ``error``), if two
     of its fields map to the same attribute name, or if one of its attribute
     names is used by another registered kind or by the experiment itself.
     """
@@ -511,33 +513,45 @@ class StageOutcome:
         The stage's result, set only when it completed.
     error : str
         Why the stage failed, set only when it failed.
+    config : dict
+        The settings of the stage, whatever its status.
     """
 
     kind: str
     status: StageStatus
     result: Optional[StageResult] = None
     error: str = ""
+    config: Dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def completed(cls, result: StageResult) -> "StageOutcome":
-        return cls(result.kind, StageStatus.COMPLETED, result=result)
+    def completed(
+        cls, result: StageResult, config: Optional[Mapping[str, Any]] = None
+    ) -> "StageOutcome":
+        return cls(
+            result.kind, StageStatus.COMPLETED, result=result, config=dict(config or {})
+        )
 
     @classmethod
-    def failed(cls, kind: str, error: str) -> "StageOutcome":
-        return cls(kind, StageStatus.FAILED, error=error)
+    def failed(
+        cls, kind: str, error: str, config: Optional[Mapping[str, Any]] = None
+    ) -> "StageOutcome":
+        return cls(kind, StageStatus.FAILED, error=error, config=dict(config or {}))
 
     @classmethod
-    def cancelled(cls, kind: str) -> "StageOutcome":
-        return cls(kind, StageStatus.CANCELLED)
+    def cancelled(
+        cls, kind: str, config: Optional[Mapping[str, Any]] = None
+    ) -> "StageOutcome":
+        return cls(kind, StageStatus.CANCELLED, config=dict(config or {}))
 
     def to_dict(self) -> Dict[str, Any]:
         """
         This outcome's entry in the ``stages`` dictionary of an experiment result.
 
-        It holds ``status``, then ``error`` when the stage failed or the
-        result's fields (see :meth:`StageResult.to_dict`) when it completed.
+        It holds ``status`` and the stage's ``config``, then ``error`` when the
+        stage failed or the result's fields (see :meth:`StageResult.to_dict`)
+        when it completed.
         """
-        entry: Dict[str, Any] = {"status": self.status.value}
+        entry: Dict[str, Any] = {"status": self.status.value, "config": self.config}
         if self.status is StageStatus.COMPLETED:
             entry.update(self.result.to_dict())
         elif self.status is StageStatus.FAILED:
@@ -559,6 +573,7 @@ class StageOutcome:
         """
         entry = dict(entry)
         status = StageStatus(entry.pop("status"))
+        config = entry.pop("config", {})
         if status is StageStatus.COMPLETED:
             result_type = _STAGE_RESULT_TYPES.get(kind)
             if result_type is None:
@@ -567,7 +582,7 @@ class StageOutcome:
                     "the module that defines its result type (registered with "
                     "@register_stage_result) before loading the result"
                 )
-            return cls.completed(result_type.from_dict(entry))
+            return cls.completed(result_type.from_dict(entry), config)
         allowed = {"error"} if status is StageStatus.FAILED else set()
         unknown = sorted(set(entry) - allowed)
         if unknown:
@@ -575,7 +590,7 @@ class StageOutcome:
                 f"Unknown keys in the {status.value} {kind!r} stage entry: "
                 f"{', '.join(unknown)}"
             )
-        return cls(kind, status, **entry)
+        return cls(kind, status, config=config, **entry)
 
 
 class ExperimentResult:
@@ -591,17 +606,21 @@ class ExperimentResult:
 
         {"executed": False, "failed": False, "error": "",
          "start_time": "...", "end_time": "...", "gpu_id": 0,
+         "chain": {"short_circuit": True},
          "stages": {
-           "verification": {"status": "completed", "verified": False,
-                            "noop_verifies": False},
-           "timing": {"status": "cancelled"}}}
+           "verification": {"status": "completed",
+                            "config": {"record_build_stats": False},
+                            "verified": False, "noop_verifies": False},
+           "timing": {"status": "cancelled",
+                      "config": {"iterations": 3, "warmup": 2}}}}
 
-    Each stage entry holds its ``status``, then ``error`` for a failed stage or
-    the fields of its result for a completed one (see
-    :meth:`StageResult.to_dict`). A cancelled stage holds only its status;
-    the stage before the first cancelled one stopped the chain. An experiment that failed
-    outside any stage, e.g. because its worker process died, has no stage
-    entries.
+    ``chain`` holds the settings of the chain itself. Each stage entry holds
+    its ``status`` and its stage's ``config``, then ``error`` for a failed
+    stage or the fields of its result for a completed one (see
+    :meth:`StageResult.to_dict`). A cancelled stage holds no more; the stage
+    before the first cancelled one stopped the chain. An experiment that
+    failed outside any stage, e.g. because its worker process died, has no
+    stage entries and no ``chain``.
 
     :meth:`from_dict` also reads the deprecated flat format, which held the
     verification and timing fields at the top level with no ``stages``. A
@@ -637,6 +656,9 @@ class ExperimentResult:
         ISO 8601 timestamp for when the experiment finished.
     gpu_id : int
         Identifier of the GPU device on which the experiment ran.
+    chain : dict or None
+        Settings of the chain that executed the stages, or ``None`` when no
+        chain executed.
     """
 
     def __init__(
@@ -649,6 +671,7 @@ class ExperimentResult:
         start_time: str = "",
         end_time: str = "",
         gpu_id: int = 0,
+        chain: Optional[Mapping[str, Any]] = None,
         **stage_attributes: Any,
     ):
         """
@@ -662,6 +685,8 @@ class ExperimentResult:
         failed : bool
             Whether the experiment failed outside any stage; a failed stage
             sets it too.
+        chain : mapping, optional
+            Settings of the chain that executed the stages.
         stage_attributes
             Stage result attributes by name, read the way :meth:`from_dict`
             reads the deprecated flat format. A kind cannot be given both ways.
@@ -704,6 +729,7 @@ class ExperimentResult:
         self.start_time = start_time
         self.end_time = end_time
         self.gpu_id = gpu_id
+        self.chain = None if chain is None else dict(chain)
 
     def _add_stage(self, stage: StageOutcome) -> None:
         if stage.result is not None and (
@@ -824,11 +850,13 @@ class ExperimentResult:
                 stacklevel=2,
             )
             return cls(**data)
+        chain = data.pop(_CHAIN_KEY, None)
         unknown = sorted(set(data) - set(_EXPERIMENT_FIELDS))
         if unknown:
             raise TypeError(f"Unknown experiment result fields: {', '.join(unknown)}")
         return cls(
             [StageOutcome.from_dict(kind, entry) for kind, entry in stages.items()],
+            chain=chain,
             **data,
         )
 
@@ -843,6 +871,8 @@ class ExperimentResult:
             (see the class docstring for its keys).
         """
         data: Dict[str, Any] = {name: getattr(self, name) for name in _EXPERIMENT_FIELDS}
+        if self.chain is not None:
+            data[_CHAIN_KEY] = self.chain
         data[_STAGES_KEY] = {
             kind: stage.to_dict() for kind, stage in self.stages.items()
         }

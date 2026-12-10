@@ -42,14 +42,24 @@ By default the chain has two:
   "start_time": "",
   "end_time": "",
   "gpu_id": 0,
+  "chain": {
+    "short_circuit": true
+  },
   "stages": {
     "verification": {
       "status": "completed",
+      "config": {
+        "record_build_stats": false
+      },
       "verified": false,
       "noop_verifies": false
     },
     "timing": {
-      "status": "cancelled"
+      "status": "cancelled",
+      "config": {
+        "iterations": 3,
+        "warmup": 2
+      }
     }
   }
 }
@@ -58,14 +68,18 @@ By default the chain has two:
 This replay used `--short-circuit` with a kernel that does not reproduce the
 recorded output, so verification stopped the chain.
 
+`chain` holds the settings of the chain itself: `short_circuit` is true when
+a stage that did not pass, such as a failed verification, cancels the stages
+after it.
 `stages` has one entry per stage of the chain, in chain order.
-Each entry has a `status`:
+Each entry has the stage's settings under `config`, such as the timing
+stage's `iterations` and `warmup`, and a `status`:
 
 | Status      | Meaning                                                                                       | Other keys                                  |
 | ----------- | --------------------------------------------------------------------------------------------- | ------------------------------------------- |
 | `completed` | The stage ran to the end, even if its result is negative, such as `verified: false`.         | The stage's result fields, and `build` if the stage reports the build it used |
 | `failed`    | The stage raised an error. The stages after it are cancelled.                                 | `error`                                     |
-| `cancelled` | An earlier stage failed, or stopped the chain (verification does with `--short-circuit`). The stage before the first cancelled one is the one that stopped it. | None                                        |
+| `cancelled` | An earlier stage failed, or did not pass in a chain with `short_circuit` set (`--short-circuit`). The stage before the first cancelled one is the one that stopped it. | None                                        |
 
 The verification stage reports `verified` and `noop_verifies`.
 If `noop_verifies` is true, the recorded input already matches the recorded
@@ -80,8 +94,8 @@ The top-level fields summarize the experiment:
 - `executed` is true when every stage completed.
 - `failed` is true when a stage failed or the experiment failed outside any
   stage, for example when a tuning worker process died. `error` describes
-  only failures outside any stage; such a result has no stage entries,
-  because Mneme cannot tell which stage was running.
+  only failures outside any stage; such a result has no stage entries and
+  no `chain`, because Mneme cannot tell which stage was running.
 
 `mneme replay` exits with status 1 when the result has `failed: true`, and
 logs the error of a failed stage to standard error.
@@ -149,7 +163,8 @@ class CounterStage(ReplayStage):
 
 
 chain = StageChain(
-    (VerificationStage(short_circuit=True), TimingStage(iterations=5), CounterStage())
+    (VerificationStage(), TimingStage(iterations=5), CounterStage()),
+    short_circuit=True,
 )
 ```
 
@@ -159,9 +174,9 @@ reuses the timing build. Pass the chain to `BaseExecutor` or
 
 ```json
 "stages": {
-  "verification": {"status": "completed", "verified": true, "noop_verifies": false},
-  "timing": {"status": "completed", "build": {...}, "exec_time": [...], ...},
-  "counters": {"status": "completed", "counters": {"SQ_WAVES": 40000}}
+  "verification": {"status": "completed", "config": {...}, "verified": true, "noop_verifies": false},
+  "timing": {"status": "completed", "config": {...}, "build": {...}, "exec_time": [...], ...},
+  "counters": {"status": "completed", "config": {"events": ["SQ_WAVES"]}, "counters": {"SQ_WAVES": 40000}}
 }
 ```
 
@@ -171,7 +186,10 @@ A result field that has the same name as another stage's field or an
 experiment field must be renamed by overriding `StageResult.attribute_name`.
 To report the build a stage used, declare a field
 `build: Optional[BuildStats]` and set it to `artifact.stats`.
-A stage can stop the chain by overriding `blocks_later_stages(result)`.
+A stage's `config` holds its dataclass fields; override `config()` to report
+other settings.
+A stage tells a chain with `short_circuit` set to stop by overriding
+`passed(result)` to return false.
 The chain is pickled into tuning worker processes, so define stages in an
 importable module, and import it before loading saved results that hold its
 kind.

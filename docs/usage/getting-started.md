@@ -148,14 +148,24 @@ The output will be similar to:
     "start_time": "",
     "end_time": "",
     "gpu_id": 0,
+    "chain": {
+      "short_circuit": false
+    },
     "stages": {
       "verification": {
         "status": "completed",
+        "config": {
+          "record_build_stats": false
+        },
         "verified": true,
         "noop_verifies": false
       },
       "timing": {
         "status": "completed",
+        "config": {
+          "iterations": 3,
+          "warmup": 2
+        },
         "build": {
           "preprocess_ir_time": 5.619949661195278e-06,
           "opt_time": 0.009507047943770885,
@@ -189,8 +199,9 @@ The output will be similar to:
 
 !!! note
     A replay executes a chain of stages, and `stages` has one entry per stage
-    with its `status`: `completed`, `failed` (with the stage's `error`), or
-    `cancelled`, when an earlier stage failed or stopped the chain.
+    with its settings under `config` and its `status`: `completed`, `failed`
+    (with the stage's `error`), or `cancelled`, when an earlier stage failed
+    or stopped the chain. `chain` holds the settings of the chain itself.
     `verified` says whether the replayed kernel reproduced the recorded
     output. If `noop_verifies` is true, the recorded input already matches
     that output, so even a kernel that does nothing would verify;

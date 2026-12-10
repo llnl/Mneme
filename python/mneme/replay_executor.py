@@ -605,7 +605,7 @@ class TuneWorker(BaseExecutor):
             not isinstance(error, self._HOST_SIDE_ERRORS)
             for error in outcome.errors.values()
         )
-        result = ExperimentResult(outcome.stages.values())
+        result = ExperimentResult(outcome.stages.values(), chain=outcome.chain)
         result.start_time = start_time
         result.end_time = datetime.now(timezone.utc).isoformat()
         result.gpu_id = self.device_id

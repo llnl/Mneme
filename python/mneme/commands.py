@@ -953,7 +953,7 @@ class Replay(BaseExecutor):
                 else:
                     with open(executor.output_ll, "w") as fd:
                         fd.write(str(outcome.last_artifact.ir_module))
-            res = ExperimentResult(outcome.stages.values())
+            res = ExperimentResult(outcome.stages.values(), chain=outcome.chain)
             out = {"Replay-config": exp.to_dict(), "Result": res.to_dict()}
             print(
                 json.dumps(out, cls=MnemeEncoder, indent=2),
