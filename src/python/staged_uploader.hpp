@@ -41,9 +41,14 @@ template <DeviceVendors V> class StagedUploader {
   }
 
 public:
+  // A batch then holds many scattered pieces, each up to 4 KiB plus its
+  // record.
+  static constexpr size_t MinBufferSize = 64 << 10;
+
   explicit StagedUploader(size_t BufferSize) : BufferSize(BufferSize) {
-    if (!BufferSize)
-      LOG_FATAL("Snapshot buffer size must be positive");
+    if (BufferSize < MinBufferSize)
+      LOG_FATAL("Snapshot buffer size {} is below the minimum of {} bytes",
+                BufferSize, MinBufferSize);
   }
 
   ~StagedUploader() {
@@ -78,9 +83,8 @@ public:
   // Queues a range for the next flush. Ranges must be disjoint.
   void addScattered(void *Destination, llvm::StringRef Bytes) {
     const size_t Capacity = batchCapacity();
-    // Keep large contiguous writes on the bulk-copy path. This also supports
-    // staging buffers too small to hold a descriptor and one byte.
-    if (Capacity <= sizeof(DiffRange) || Bytes.size() >= Capacity) {
+    // Keep large contiguous writes on the bulk-copy path.
+    if (Bytes.size() >= Capacity) {
       copy(Destination, Bytes);
       return;
     }
