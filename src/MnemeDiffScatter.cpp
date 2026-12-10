@@ -1,7 +1,7 @@
-#include "diff_scatter.hpp"
 #include <mneme/DeviceTraits.hpp>
+#include <mneme/MnemeDiffScatter.hpp>
 
-namespace mneme::python {
+namespace mneme {
 
 // Each group copies one byte range. Multiple ranges share a block so tiny
 // ranges don't each consume an entire block on the device.
@@ -32,4 +32,4 @@ void scatterDiff(const uint8_t *Payload, const DiffRange *Ranges,
     LOG_FATAL("Launching snapshot diff scatter: {}", *Error);
 }
 
-} // namespace mneme::python
+} // namespace mneme

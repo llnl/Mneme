@@ -1,7 +1,7 @@
-#include "state_loader.hpp"
 #include "llvm/core.h"
 #include <memory>
 #include <mneme/MnemePython.hpp>
+#include <mneme/MnemeSnapshotLoader.hpp>
 #include <mneme/MnemeUtils.hpp>
 #include <string>
 #include <utility>
