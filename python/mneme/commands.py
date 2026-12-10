@@ -39,7 +39,7 @@ from mneme.pass_plugins import add_pass_plugin_args
 from mneme.proteus import jit
 from mneme.recorded_execution import RecordedExecution
 from mneme.replay_executor import BaseExecutor, noop_verifies_warning
-from mneme.replay_runs import default_run_chain
+from mneme.replay_stages import default_stage_chain
 from mneme.utils import MnemeEncoder
 
 VERIFICATION_FAILED_EXIT_CODE = 3
@@ -783,7 +783,7 @@ class Replay(BaseExecutor):
             "-sc",
             required=False,
             action=argparse.BooleanOptionalAction,
-            help="Skip timing runs if verification fails",
+            help="Cancel the timing stage if verification fails",
             default=False,
         )
 
@@ -812,7 +812,7 @@ class Replay(BaseExecutor):
 
         self.output_ll = kwargs.pop("output_ll", None)
         self.ir = kwargs.pop("ir", None)
-        kwargs["run_chain"] = default_run_chain(
+        kwargs["stage_chain"] = default_stage_chain(
             iterations=kwargs.pop("iterations", 3),
             warmup=kwargs.pop("warmup", 2),
             short_circuit=kwargs.pop("short_circuit", False),
@@ -948,16 +948,23 @@ class Replay(BaseExecutor):
             exp = executor.get_mneme_config(executor.passes)
             outcome = executor.execute(exp, root_ir.clone())
             if executor.output_ll is not None:
-                with open(executor.output_ll, "w") as fd:
-                    fd.write(str(outcome.last_artifact.ir_module))
-            res = ExperimentResult(
-                outcome.results.values(), executed=outcome.executed_every_run
-            )
+                if outcome.last_artifact is None:
+                    print(
+                        f"mneme: error: no stage built the kernel; "
+                        f"{executor.output_ll} was not written",
+                        file=sys.stderr,
+                    )
+                else:
+                    with open(executor.output_ll, "w") as fd:
+                        fd.write(str(outcome.last_artifact.ir_module))
+            res = ExperimentResult(outcome.stages.values())
             out = {"Replay-config": exp.to_dict(), "Result": res.to_dict()}
             print(
                 json.dumps(out, cls=MnemeEncoder, indent=2),
             )
 
+        if res.failed:
+            return 1
         if not res.verified:
             print(
                 f"mneme: replay of record {executor.record_id} did not match "

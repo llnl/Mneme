@@ -26,7 +26,7 @@ from mneme.state_loader import DEFAULT_BUFFER_SIZE, buffer_bytes
 from mneme.pass_plugins import resolve_pass_plugins
 from mneme.recorded_execution import RecordedExecution
 from mneme.replay_executor import noop_verifies_warning
-from mneme.replay_runs import default_run_chain
+from mneme.replay_stages import default_stage_chain
 from mneme.tuning.builtin_spaces import (
     BuiltinTuneSearchSpace,
     describe_search_space,
@@ -255,7 +255,7 @@ def classify_result(result: ExperimentResult) -> str:
         - runtime_error: The replay compiled but failed during execution.
         - failed_verification: The replay executed but did not produce correct results.
     """
-    error = (result.error or "").lower()
+    error = result.failure_message.lower()
 
     if result.verified:
         return "verified"
@@ -274,7 +274,7 @@ def classify_result(result: ExperimentResult) -> str:
     if result.executed:
         return "failed_verification"
     
-    if result.error:
+    if result.failure_message:
         return "runtime_error"
     
     return "failed_verification"
@@ -915,7 +915,7 @@ class TuningSession:
                 record_id=self.options.record_id,
                 results_db_dir=self.options.results_dir,
                 num_workers=self.options.workers,
-                run_chain=default_run_chain(
+                stage_chain=default_stage_chain(
                     iterations=self.options.iterations,
                     warmup=self.options.warmup,
                     short_circuit=self.options.short_circuit,

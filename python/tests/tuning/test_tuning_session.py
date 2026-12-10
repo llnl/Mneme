@@ -496,8 +496,10 @@ def test_evaluate_baseline_writes_fresh_result_and_rejects_failure(tmp_path):
         session._evaluate_baseline(executor, make_config())
 
     baseline = json.loads((tmp_path / "baseline.json").read_text())
-    assert baseline["result"]["verified"] is False
-    assert baseline["result"]["metric"] == 10
+    assert tune_session.stored_result_and_metric(baseline["result"]) == (
+        executor.baseline_result,
+        10,
+    )
 
 
 def test_write_final_outputs_skips_proteus_when_disabled(tmp_path, monkeypatch):
@@ -889,9 +891,8 @@ def test_baseline_failure_continuation_and_complete_failure(monkeypatch, tmp_pat
     assert session.run() == (0 if successful else EXIT_BASELINE_FAILED)
     assert len(executor.submitted) == 4
     baseline = json.loads((tmp_path / "baseline.json").read_text())
-    assert baseline["result"]["verified"] is False
+    assert tune_session.stored_result_and_metric(baseline["result"]) == (failed, 1)
     assert baseline["config"]["block"]["x"] == 128
-    assert baseline["result"]["metric"] == 1
     records = [json.loads(line) for line in (tmp_path / "trials.jsonl").read_text().splitlines()]
     assert all(r["baseline_metric"] is None and r["speedup"] is None for r in records)
     if successful:
