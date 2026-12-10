@@ -69,7 +69,6 @@ class _WorkQueue:
             self._available.notify() # notify owning thread
 
     def put_front(self, future: EvalFuture):
-        """Queue ``future`` ahead of the pending ones."""
         with self._available:
             self._pending.appendleft(future)
             self._available.notify()

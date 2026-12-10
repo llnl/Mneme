@@ -355,9 +355,9 @@ class StageChain:
     Stages execute in order, each inside a trace span named
     ``execution.<kind>``. A stage that raises an exception stops the chain,
     and so, when ``short_circuit`` is set, does a stage whose result did not
-    pass (see :meth:`ReplayStage.passed`); the stages after it are cancelled. An exception is logged and
-    recorded as the stage's error, so it fails the experiment without ending
-    the process that executes the chain.
+    pass (see :meth:`ReplayStage.passed`); the stages after it are cancelled.
+    An exception is logged and recorded as the stage's error, so it fails the
+    experiment without ending the process that executes the chain.
 
     Attributes
     ----------
@@ -383,7 +383,6 @@ class StageChain:
             )
 
     def prepare_process(self) -> None:
-        """Prepare the current process for every stage of the chain."""
         for stage in self.stages:
             stage.prepare_process()
 
@@ -392,7 +391,6 @@ class StageChain:
         return {"short_circuit": self.short_circuit}
 
     def execute(self, experiment: ReplayExperiment) -> ChainOutcome:
-        """Execute the stages in order on ``experiment``."""
         outcomes: Dict[str, StageOutcome] = {}
         errors: Dict[str, Exception] = {}
         stopped = False

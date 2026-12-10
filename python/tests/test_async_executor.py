@@ -147,7 +147,6 @@ def test_process_result_sets_future(handle):
     future = EvalFuture(7, ExperimentConfiguration())
     handle.current = future
 
-    # A failed verification without build stats still arrives as executed.
     sent = ExperimentResult([VerificationResult(verified=False)], executed=False)
     msg = {
         "exp_id": 7,

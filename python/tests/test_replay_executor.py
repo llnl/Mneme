@@ -176,11 +176,6 @@ class FakeRecordedExecution:
         return FakeModule("linked")
 
 
-# --------------------------
-# Helper: import module with the current tracing state
-# --------------------------
-
-
 def _reload_executor_module(monkeypatch):
     """
     tracing.traced decorators are applied at import time, so the module is
@@ -304,7 +299,7 @@ def test_trace_pipeline_covers_stages_and_preserves_execution(
 
 
 def test_failed_stage_is_recorded_traced_and_cancels_later_stages(monkeypatch):
-    """a stage that raises fails the experiment; the trace still flushes"""
+    """A stage that raises fails the experiment; the trace still flushes."""
 
     events, flushes = _capture_tracing(monkeypatch)
     mod = _reload_executor_module(monkeypatch)
@@ -880,7 +875,6 @@ def test_tuneworker_process_payload_sets_timestamps_and_gpu_id(monkeypatch):
 
     worker = mod.TuneWorker(record_db="x", record_id="rid", device_id=2)
 
-    # Patch execute to avoid deeper pipeline.
     def fake_execute(self, cfg, ir_mod):
         return replay_stages.ChainOutcome(
             {

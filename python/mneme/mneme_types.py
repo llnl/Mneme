@@ -377,9 +377,9 @@ def register_stage_result(cls):
     an :class:`ExperimentResult` or loaded by :meth:`ExperimentResult.from_dict`.
     Defining the class raises ``TypeError`` if the kind is already registered,
     if a field takes a name stage entries use (``status``, ``config``,
-    ``error``), if two
-    of its fields map to the same attribute name, or if one of its attribute
-    names is used by another registered kind or by the experiment itself.
+    ``error``), if two of its fields map to the same attribute name, or if one
+    of its attribute names is used by another registered kind or by the
+    experiment itself.
     """
     if cls.kind in _STAGE_RESULT_TYPES:
         raise TypeError(f"Stage result kind {cls.kind!r} is already registered")
