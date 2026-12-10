@@ -1,0 +1,147 @@
+#pragma once
+
+#include <mneme/MnemeReplay.hpp>
+#include <mneme/MnemeStagedUploader.hpp>
+
+namespace mneme {
+
+namespace detail {
+
+template <DeviceVendors V>
+void check(typename DeviceTraits<V>::DeviceError_t Status) {
+  if (auto Error = DeviceTraits<V>::DeviceErrorCheck(Status))
+    LOG_FATAL("Loading snapshot: {}", *Error);
+}
+
+template <DeviceVendors V> void copyDevice(void *Dst, void *Src, size_t Size) {
+  using RT = DeviceTraits<V>;
+  if (Size)
+    check<V>(RT::DeviceCopy(Dst, Src, Size, RT::MemcpyDeviceToDeviceKind()));
+}
+
+template <DeviceVendors V> class DeviceSink final : public BlobSink<V> {
+  using Blob = MnemeMemoryBlob<V>;
+  StagedUploader<V> &Uploader;
+  BlobsByAddress<V> &DeviceMemory;
+
+public:
+  DeviceSink(StagedUploader<V> &Uploader, BlobsByAddress<V> &DeviceMemory)
+      : Uploader(Uploader), DeviceMemory(DeviceMemory) {}
+
+  Blob &create(const BlobHeader &H) override {
+    return DeviceMemory
+        .try_emplace(H.DevAddr, H.ActualSize, nullptr, H.Size,
+                     MemoryLocation::Device)
+        .first->second;
+  }
+
+  void write(Blob &B, llvm::StringRef Contents) override {
+    Uploader.copy(B.getDeviceData(), Contents);
+  }
+
+  void writeScattered(llvm::ArrayRef<RangeWrite<V>> Writes) override {
+    Blob *Target = nullptr;
+    uint8_t *Base = nullptr;
+    for (const auto &W : Writes) {
+      if (W.Target != Target) {
+        Target = W.Target;
+        Base = static_cast<uint8_t *>(Target->getDeviceData());
+      }
+      Uploader.addScattered(Base + W.Offset, W.Bytes);
+    }
+  }
+};
+
+template <DeviceVendors V>
+void readDevice(StagedUploader<V> &Uploader, const SnapshotReader<V> &Reader,
+                Snapshot<V> &Snap) {
+  DeviceSink<V> Sink(Uploader, Snap.DeviceMemory);
+  Reader.readInto(Snap, Sink);
+  Uploader.flush();
+}
+
+template <DeviceVendors V> Snapshot<V> clone(const PrologueState<V> &Pro) {
+  Snapshot<V> Snap;
+  const auto &K = Pro.kernelInfo();
+  Snap.KInfo = std::make_shared<KernelInfo>(K.getName());
+  Snap.KInfo->KernelArgSizes = K.KernelArgSizes;
+  Snap.KInfo->ArgData.resize(K.ArgData.size());
+
+  for (size_t I = 0; I < K.ArgData.size(); ++I) {
+    const char *P = reinterpret_cast<const char *>(K.ArgData[I].get());
+    Snap.KInfo->setArgData(P, I);
+  }
+
+  for (const auto &[Name, G] : Pro.getGlobalVars()) {
+    auto &Copy =
+        Snap.GlobalVars.try_emplace(Name, G.DevAddr, G.VarSize).first->second;
+    std::memcpy(Copy.HostAddr, G.HostAddr, G.VarSize);
+  }
+
+  for (const auto &[Addr, B] : Pro.getDeviceMemory()) {
+    auto &Copy = Snap.DeviceMemory
+                     .try_emplace(Addr, B.getActualSize(), nullptr, B.getSize(),
+                                  MemoryLocation::Device)
+                     .first->second;
+    copyDevice<V>(Copy.getDeviceData(), B.getDeviceData(), B.getSize());
+  }
+
+  return Snap;
+}
+
+} // namespace detail
+
+template <DeviceVendors V>
+std::unique_ptr<PrologueState<V>>
+loadPrologue(StagedUploader<V> &Uploader, const char *Name, const char *File) {
+  auto Reader = SnapshotFormatRegistry<V>::open(File);
+  if (Reader->requiresBaseSnapshot())
+    LOG_FATAL("A diff cannot serve as a prologue");
+
+  Snapshot<V> Snap;
+  Snap.KInfo = std::make_shared<KernelInfo>(Name);
+
+  detail::readDevice(Uploader, *Reader, Snap);
+
+  // The working copies keep the pristine state that each replay restores the
+  // recorded addresses from.
+  auto Pro = std::make_unique<PrologueState<V>>(std::move(Snap));
+  Pro->mapRecordedAddresses();
+  for (const auto &[Addr, B] : Pro->getDeviceMemory())
+    detail::copyDevice<V>(B.getBlobAddr(), B.getDeviceData(), B.getSize());
+
+  return Pro;
+}
+
+template <DeviceVendors V>
+std::unique_ptr<EpilogueState<V>>
+loadEpilogue(StagedUploader<V> &Uploader, const char *Name, const char *File,
+             const char *BaseFile, const PrologueState<V> *Pro) {
+  using Registry = SnapshotFormatRegistry<V>;
+  auto Reader = Registry::open(File);
+  Snapshot<V> Snap;
+  if (Reader->requiresBaseSnapshot() && Pro) {
+    Snap = detail::clone(*Pro);
+  } else {
+    Snap.KInfo = std::make_shared<KernelInfo>(Name);
+    if (Reader->requiresBaseSnapshot()) {
+      if (!BaseFile)
+        LOG_FATAL("A diff epilogue requires a base prologue");
+
+      auto Base = Registry::open(BaseFile);
+      if (Base->requiresBaseSnapshot())
+        LOG_FATAL("A diff cannot serve as a prologue");
+      detail::readDevice(Uploader, *Base, Snap);
+    }
+  }
+
+  detail::readDevice(Uploader, *Reader, Snap);
+  return std::make_unique<EpilogueState<V>>(std::move(Snap));
+}
+
+// CUDA can return from a device-to-device copy before it completes.
+template <DeviceVendors V> void finishLoads() {
+  detail::check<V>(DeviceTraits<V>::DeviceStreamSynchronize(nullptr));
+}
+
+} // namespace mneme
