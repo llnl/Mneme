@@ -71,8 +71,8 @@ def test_replay(recorded_execution, noop_verifies, has_amd_gpu, has_nvidia_gpu, 
     captured = capsys.readouterr()
     out = captured.out
     report, _ = json.JSONDecoder().raw_decode(out[out.index('{\n  "Replay-config"'):])
-    assert report["Result"]["verified"]
-    assert report["Result"]["noop_verifies"] is noop_verifies
+    assert report["Result"]["stages"]["verification"]["verified"]
+    assert report["Result"]["stages"]["verification"]["noop_verifies"] is noop_verifies
     assert ("a kernel that does nothing would pass verification" in captured.err) is noop_verifies
 
 
@@ -88,7 +88,7 @@ def test_replay_small_allocations(build_small_allocs_program, tmp_path, capsys):
     capsys.readouterr()
     assert mneme_main(["replay", "-rdb", str(records[0]), "default<O0>"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["Result"]["verified"], "Replay of small allocations not verified"
+    assert out["Result"]["stages"]["verification"]["verified"], "Replay of small allocations not verified"
 
 
 MiB = 1 << 20
@@ -144,7 +144,7 @@ def test_replay_chunked_allocations(
     capsys.readouterr()
     assert mneme_main(["replay", "-rdb", str(records[0]), "default<O0>"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["Result"]["verified"], "Replay of chunked allocations not verified"
+    assert out["Result"]["stages"]["verification"]["verified"], "Replay of chunked allocations not verified"
 
 
 @pytest.mark.parametrize("passes", ["default<O0>", "default<O3>"])
@@ -179,8 +179,8 @@ def test_replay_device_globals(build_device_globals_program, passes, tmp_path):
     report, _ = json.JSONDecoder().raw_decode(
         result.stdout[result.stdout.index('{\n  "Replay-config"'):]
     )
-    assert report["Result"]["verified"]
-    assert not report["Result"]["noop_verifies"]
+    assert report["Result"]["stages"]["verification"]["verified"]
+    assert not report["Result"]["stages"]["verification"]["noop_verifies"]
 
 
 
@@ -203,7 +203,7 @@ def test_replay_ir(recorded_execution, suffix, tmp_path, has_amd_gpu, has_nvidia
     assert mneme_main(["replay", "-rdb", rdb, "--ir", ir, "default<O3>"]) == 0
     out = capsys.readouterr().out
     report, _ = json.JSONDecoder().raw_decode(out[out.index('{\n  "Replay-config"'):])
-    assert report["Result"]["verified"]
+    assert report["Result"]["stages"]["verification"]["verified"]
 
 
 def test_replay_ir_rejects_mismatch(recorded_execution, tmp_path, has_amd_gpu, has_nvidia_gpu, capsys):

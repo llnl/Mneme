@@ -1,9 +1,11 @@
 import copy
 import hashlib
 import json
+import warnings
 from ctypes import Structure, c_uint
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
-from typing import Any, ClassVar, Dict, Iterable, List, Mapping, Optional
+from enum import Enum
+from typing import Any, ClassVar, Dict, Iterable, List, Mapping, Optional, Union
 
 
 def _to_serializable(obj: Any) -> Any:
@@ -228,47 +230,50 @@ class BuildStats:
 
 
 _BUILD_STAT_NAMES = tuple(f.name for f in fields(BuildStats))
-_EXPERIMENT_FIELDS = ("executed", "failed", "start_time", "end_time", "gpu_id", "error")
-_RUNS_KEY = "runs"
-_RUN_RESULT_TYPES: Dict[str, type] = {}
-_RUN_RESULT_KEY_OWNERS: Dict[str, type] = {}
+_EXPERIMENT_FIELDS = ("executed", "failed", "error", "start_time", "end_time", "gpu_id")
+_STAGES_KEY = "stages"
+_STAGE_ENTRY_KEYS = ("status", "error")
+_STAGE_RESULT_TYPES: Dict[str, type] = {}
+_STAGE_RESULT_ATTRIBUTE_OWNERS: Dict[str, type] = {}
 
 
 @dataclass
-class RunResult:
+class StageResult:
     """
-    Result of one run of a replay run chain.
+    Result of one stage of a replay stage chain.
 
-    Every subclass names the run ``kind`` it belongs to and is registered under
-    it with :func:`register_run_result`. In the flat :class:`ExperimentResult`
-    dictionary, a result writes each of its fields under the key
-    :meth:`output_key` gives the field's name. A subclass that reports a build
+    Every subclass names the stage ``kind`` it belongs to and is registered
+    under it with :func:`register_stage_result`. :meth:`to_dict` writes the
+    result's fields under their own names. A subclass that reports a build
     declares a field ``build`` of type ``Optional[BuildStats]``; it is written
-    as one key per measurement, named by :meth:`output_key` of the measurement
-    name, and not at all while it is ``None``. Runs that ask for the same build
-    share it, so a run reports the build only when its result is meant to
-    account for it.
+    as a nested dictionary of measurements, and not at all while it is
+    ``None``. Stages that ask for the same build share it, so a stage reports
+    the build only when its result is meant to account for it.
+
+    Each field and build measurement can also be read directly on an
+    :class:`ExperimentResult`, under the name :meth:`attribute_name` gives it.
 
     Attributes
     ----------
-    always_written : bool
-        Class attribute. Whether an experiment result writes this kind's keys
-        with their default values when the run did not execute. Off by default:
-        a kind's keys are then written only when its run executed.
+    default_when_absent : bool
+        Class attribute. Whether reading one of this kind's attributes on an
+        experiment result whose stage did not complete returns its default
+        value. Off by default: the read then raises ``AttributeError``.
     """
 
     kind: ClassVar[str]
-    always_written: ClassVar[bool] = False
-    unrecorded_build_hint: ClassVar[str] = "the run did not report its build"
+    default_when_absent: ClassVar[bool] = False
+    unrecorded_build_hint: ClassVar[str] = "the stage did not report its build"
 
     @classmethod
-    def output_key(cls, name: str) -> str:
+    def attribute_name(cls, name: str) -> str:
         """
-        The flat result key of field or build measurement ``name``.
+        The name under which field or build measurement ``name`` is read on an
+        :class:`ExperimentResult`, and keyed in the deprecated flat format.
 
-        The default is ``name`` itself. Keys must be unique among all
+        The default is ``name`` itself. Names must be unique among all
         registered kinds and the experiment's own fields, so a kind overrides
-        this to name keys that would otherwise collide.
+        this to name attributes that would otherwise collide.
         """
         return name
 
@@ -277,46 +282,77 @@ class RunResult:
         return any(f.name == "build" for f in fields(cls))
 
     @classmethod
-    def _field_keys(cls) -> Dict[str, str]:
+    def _field_attributes(cls) -> Dict[str, str]:
         return {
-            f.name: cls.output_key(f.name) for f in fields(cls) if f.name != "build"
+            f.name: cls.attribute_name(f.name)
+            for f in fields(cls)
+            if f.name != "build"
         }
 
     @classmethod
-    def _build_keys(cls) -> Dict[str, str]:
+    def _build_attributes(cls) -> Dict[str, str]:
         if not cls._reports_build():
             return {}
-        return {name: cls.output_key(name) for name in _BUILD_STAT_NAMES}
+        return {name: cls.attribute_name(name) for name in _BUILD_STAT_NAMES}
 
     @classmethod
-    def _flat_keys(cls) -> List[str]:
-        return list(cls._field_keys().values()) + list(cls._build_keys().values())
+    def _attribute_names(cls) -> List[str]:
+        return list(cls._field_attributes().values()) + list(
+            cls._build_attributes().values()
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """This result's fields by name, led by ``build`` as a nested dictionary when it is set."""
+        data = {}
+        if self._reports_build() and self.build is not None:
+            data["build"] = asdict(self.build)
+        for f in fields(self):
+            if f.name != "build":
+                data[f.name] = getattr(self, f.name)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "StageResult":
+        """Build a result from :meth:`to_dict` output; absent fields keep their defaults."""
+        own = dict(data)
+        unknown = sorted(set(own) - {f.name for f in fields(cls)})
+        if unknown:
+            raise TypeError(
+                f"Unknown fields of the {cls.kind!r} stage result: {', '.join(unknown)}"
+            )
+        if own.get("build") is not None:
+            own["build"] = BuildStats(**own["build"])
+        return cls(**own)
 
     def to_flat(self) -> Dict[str, Any]:
-        """This result's flat fields, with build measurements if ``build`` is set."""
+        """This result's attributes by name, with build measurements if ``build`` is set."""
         flat = {}
         for f in fields(self):
             value = getattr(self, f.name)
             if f.name != "build":
-                flat[self.output_key(f.name)] = value
+                flat[self.attribute_name(f.name)] = value
             elif value is not None:
                 for name in _BUILD_STAT_NAMES:
-                    flat[self.output_key(name)] = getattr(value, name)
+                    flat[self.attribute_name(name)] = getattr(value, name)
         return flat
 
     @classmethod
-    def from_flat(cls, data: Mapping[str, Any]) -> "RunResult":
+    def from_flat(cls, data: Mapping[str, Any]) -> "StageResult":
         """
-        Build a result from flat fields.
+        Build a result from its attributes by name.
 
-        Absent fields keep their defaults. ``build`` is set when any build
+        Absent attributes keep their defaults. ``build`` is set when any build
         measurement of this kind is present.
         """
         own = {
-            name: data[key] for name, key in cls._field_keys().items() if key in data
+            name: data[key]
+            for name, key in cls._field_attributes().items()
+            if key in data
         }
         build = {
-            name: data[key] for name, key in cls._build_keys().items() if key in data
+            name: data[key]
+            for name, key in cls._build_attributes().items()
+            if key in data
         }
         if build:
             own["build"] = BuildStats(**build)
@@ -332,52 +368,60 @@ class RunResult:
         )
 
 
-def register_run_result(cls):
+def register_stage_result(cls):
     """
-    Class decorator registering a :class:`RunResult` subclass under its ``kind``.
+    Class decorator registering a :class:`StageResult` subclass under its ``kind``.
 
     Apply it above ``@dataclass``. Only registered result kinds can be stored in
     an :class:`ExperimentResult` or loaded by :meth:`ExperimentResult.from_dict`.
     Defining the class raises ``TypeError`` if the kind is already registered,
-    if two of its fields map to the same flat key, or if one of its keys is
-    written by another registered kind or by the experiment itself.
+    if a field takes a name stage entries use (``status``, ``error``), if two
+    of its fields map to the same attribute name, or if one of its attribute
+    names is used by another registered kind or by the experiment itself.
     """
-    if cls.kind in _RUN_RESULT_TYPES:
-        raise TypeError(f"Run result kind {cls.kind!r} is already registered")
-    keys = cls._flat_keys()
-    repeated = sorted({key for key in keys if keys.count(key) > 1})
+    if cls.kind in _STAGE_RESULT_TYPES:
+        raise TypeError(f"Stage result kind {cls.kind!r} is already registered")
+    reserved = sorted({f.name for f in fields(cls)} & set(_STAGE_ENTRY_KEYS))
+    if reserved:
+        raise TypeError(
+            f"Stage kind {cls.kind!r} has fields named like the keys of every "
+            f"stage entry: {', '.join(reserved)}"
+        )
+    names = cls._attribute_names()
+    repeated = sorted({name for name in names if names.count(name) > 1})
     if repeated:
         raise TypeError(
-            f"Run kind {cls.kind!r} maps more than one field to: {', '.join(repeated)}"
+            f"Stage kind {cls.kind!r} maps more than one field to: "
+            f"{', '.join(repeated)}"
         )
     collisions = []
-    for key in keys:
-        if key in _EXPERIMENT_FIELDS:
-            collisions.append(f"{key!r} (an ExperimentResult field)")
-        elif key == _RUNS_KEY:
-            collisions.append(f"{key!r} (the ExperimentResult list of executed runs)")
-        elif key in _RUN_RESULT_KEY_OWNERS:
-            owner = _RUN_RESULT_KEY_OWNERS[key]
-            collisions.append(f"{key!r} (run kind {owner.kind!r})")
+    for name in names:
+        if name in _EXPERIMENT_FIELDS:
+            collisions.append(f"{name!r} (an ExperimentResult field)")
+        elif name == _STAGES_KEY:
+            collisions.append(f"{name!r} (the ExperimentResult stage outcomes)")
+        elif name in _STAGE_RESULT_ATTRIBUTE_OWNERS:
+            owner = _STAGE_RESULT_ATTRIBUTE_OWNERS[name]
+            collisions.append(f"{name!r} (stage kind {owner.kind!r})")
     if collisions:
         raise TypeError(
-            f"Run kind {cls.kind!r} writes result keys that are already taken: "
-            f"{', '.join(collisions)}; override {cls.__name__}.output_key to "
-            "name them"
+            f"Stage kind {cls.kind!r} uses attribute names that are already "
+            f"taken: {', '.join(collisions)}; override "
+            f"{cls.__name__}.attribute_name to name them"
         )
-    _RUN_RESULT_TYPES[cls.kind] = cls
-    _RUN_RESULT_KEY_OWNERS.update(dict.fromkeys(keys, cls))
+    _STAGE_RESULT_TYPES[cls.kind] = cls
+    _STAGE_RESULT_ATTRIBUTE_OWNERS.update(dict.fromkeys(names, cls))
     return cls
 
 
-@register_run_result
+@register_stage_result
 @dataclass
-class VerificationResult(RunResult):
+class VerificationResult(StageResult):
     """
-    Result of a verification run.
+    Result of a verification stage.
 
-    Its fields are written under their own names and its build measurements as
-    ``verification_<measurement>``.
+    Its fields are read on an experiment result under their own names and its
+    build measurements as ``verification_<measurement>``.
 
     Attributes
     ----------
@@ -387,15 +431,15 @@ class VerificationResult(RunResult):
         Whether the recorded input alone matches the recorded output, meaning a
         kernel that does nothing would also verify.
     build : BuildStats or None
-        Measurements of the verification build, set only when the run was
-        constructed with ``VerificationRun(record_build_stats=True)``.
+        Measurements of the verification build, set only when the stage was
+        constructed with ``VerificationStage(record_build_stats=True)``.
     """
 
     kind: ClassVar[str] = "verification"
-    always_written: ClassVar[bool] = True
+    default_when_absent: ClassVar[bool] = True
     unrecorded_build_hint: ClassVar[str] = (
-        "only a verification run constructed with "
-        "VerificationRun(record_build_stats=True) records it"
+        "only a verification stage constructed with "
+        "VerificationStage(record_build_stats=True) records it"
     )
 
     verified: bool = False
@@ -403,17 +447,18 @@ class VerificationResult(RunResult):
     build: Optional[BuildStats] = None
 
     @classmethod
-    def output_key(cls, name: str) -> str:
+    def attribute_name(cls, name: str) -> str:
         return f"verification_{name}" if name in _BUILD_STAT_NAMES else name
 
 
-@register_run_result
+@register_stage_result
 @dataclass
-class TimingResult(RunResult):
+class TimingResult(StageResult):
     """
-    Result of a timing run.
+    Result of a timing stage.
 
-    Its fields and build measurements are written under their own names.
+    Its fields and build measurements are read on an experiment result under
+    their own names.
 
     Attributes
     ----------
@@ -431,7 +476,7 @@ class TimingResult(RunResult):
     """
 
     kind: ClassVar[str] = "timing"
-    always_written: ClassVar[bool] = True
+    default_when_absent: ClassVar[bool] = True
 
     build: BuildStats = field(default_factory=BuildStats)
     exec_time: List[int] = field(default_factory=list)
@@ -440,138 +485,259 @@ class TimingResult(RunResult):
     reg_usage: int = 0
 
 
+class StageStatus(str, Enum):
+    """What happened to a stage of an experiment's chain."""
+
+    COMPLETED = "completed"
+    """The stage ran to the end, whatever its result says."""
+    FAILED = "failed"
+    """The stage raised an exception."""
+    CANCELLED = "cancelled"
+    """An earlier stage blocked or failed, so the stage did not execute."""
+
+
+@dataclass
+class StageOutcome:
+    """
+    The outcome of one stage of an experiment's chain.
+
+    Attributes
+    ----------
+    kind : str
+        Kind of the stage.
+    status : StageStatus
+        Whether the stage completed, failed, or was cancelled.
+    result : StageResult or None
+        The stage's result, set only when it completed.
+    error : str
+        Why the stage failed, set only when it failed.
+    """
+
+    kind: str
+    status: StageStatus
+    result: Optional[StageResult] = None
+    error: str = ""
+
+    @classmethod
+    def completed(cls, result: StageResult) -> "StageOutcome":
+        return cls(result.kind, StageStatus.COMPLETED, result=result)
+
+    @classmethod
+    def failed(cls, kind: str, error: str) -> "StageOutcome":
+        return cls(kind, StageStatus.FAILED, error=error)
+
+    @classmethod
+    def cancelled(cls, kind: str) -> "StageOutcome":
+        return cls(kind, StageStatus.CANCELLED)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """
+        This outcome's entry in the ``stages`` dictionary of an experiment result.
+
+        It holds ``status``, then ``error`` when the stage failed or the
+        result's fields (see :meth:`StageResult.to_dict`) when it completed.
+        """
+        entry: Dict[str, Any] = {"status": self.status.value}
+        if self.status is StageStatus.COMPLETED:
+            entry.update(self.result.to_dict())
+        elif self.status is StageStatus.FAILED:
+            entry["error"] = self.error
+        return entry
+
+    @classmethod
+    def from_dict(cls, kind: str, entry: Mapping[str, Any]) -> "StageOutcome":
+        """
+        Construct the outcome of stage ``kind`` from its :meth:`to_dict` entry.
+
+        Raises
+        ------
+        ValueError
+            If the status is unknown, or the stage completed and ``kind`` has no
+            registered result type.
+        TypeError
+            If the entry holds keys its status does not write.
+        """
+        entry = dict(entry)
+        status = StageStatus(entry.pop("status"))
+        if status is StageStatus.COMPLETED:
+            result_type = _STAGE_RESULT_TYPES.get(kind)
+            if result_type is None:
+                raise ValueError(
+                    f"Unknown stage kind {kind!r} in experiment result; import "
+                    "the module that defines its result type (registered with "
+                    "@register_stage_result) before loading the result"
+                )
+            return cls.completed(result_type.from_dict(entry))
+        allowed = {"error"} if status is StageStatus.FAILED else set()
+        unknown = sorted(set(entry) - allowed)
+        if unknown:
+            raise TypeError(
+                f"Unknown keys in the {status.value} {kind!r} stage entry: "
+                f"{', '.join(unknown)}"
+            )
+        return cls(kind, status, **entry)
+
+
 class ExperimentResult:
     """
     Result record for a single Mneme record/replay experiment.
 
-    An experiment executes a chain of runs. ``runs`` holds the typed result of
-    each run that executed, by kind, in chain order.
+    An experiment executes a chain of stages. ``stages`` holds the outcome of
+    each stage of the chain, by kind, in chain order: whether the stage
+    completed, failed or was cancelled, and the typed result of a completed one.
 
-    :meth:`to_dict` writes one flat dictionary; this flat form is what crosses
-    process boundaries and what tuning persists. It holds, in this order:
+    :meth:`to_dict` writes the form that crosses process boundaries and that
+    tuning persists::
 
-    - The experiment fields (``executed``, ``failed``, ``start_time``,
-      ``end_time``, ``gpu_id``, ``error``).
-    - The keys of each run that executed, in chain order, named by its result
-      type (see :class:`RunResult`).
-    - The keys of each kind whose result type sets ``always_written`` but whose
-      run did not execute, with their default values. The verification and
-      timing results set it, so their fields are always present.
-    - ``runs``: the kinds of the runs that executed, in chain order.
+        {"executed": False, "failed": False, "error": "",
+         "start_time": "...", "end_time": "...", "gpu_id": 0,
+         "stages": {
+           "verification": {"status": "completed", "verified": False,
+                            "noop_verifies": False},
+           "timing": {"status": "cancelled"}}}
 
-    With the default chain, verification writes ``verified`` and
-    ``noop_verifies``, plus ``verification_preprocess_ir_time``,
-    ``verification_opt_time``, ``verification_codegen_time`` and
-    ``verification_obj_size`` when it recorded its build; timing writes
-    ``preprocess_ir_time``, ``opt_time``, ``codegen_time``, ``obj_size``,
-    ``exec_time``, ``const_mem_usage``, ``local_mem_usage`` and ``reg_usage``.
+    Each stage entry holds its ``status``, then ``error`` for a failed stage or
+    the fields of its result for a completed one (see
+    :meth:`StageResult.to_dict`). A cancelled stage holds only its status;
+    the stage before the first cancelled one stopped the chain. An experiment that failed
+    outside any stage, e.g. because its worker process died, has no stage
+    entries.
 
-    :meth:`from_dict` reads ``runs`` to know which runs executed. A dictionary
-    without it, written before run chains existed, is read as having a run of
-    a kind when any of that kind's keys holds a value other than its default.
-    Such a dictionary whose verification failed with ``noop_verifies`` false
-    therefore reads as having no verification run; its flat reads return the
-    same values either way.
+    :meth:`from_dict` also reads the deprecated flat format, which held the
+    verification and timing fields at the top level with no ``stages``. A
+    stage counts as completed there when any of its keys holds a value other
+    than its default, so a flat result whose verification failed with
+    ``noop_verifies`` false reads as having no verification stage; its
+    attribute reads return the same values either way.
 
-    Every run result key can be read directly on the experiment result
-    (``result.exec_time``, ``result.verified``). Reading one of an executed run
-    returns the stored value; reading one of a run that did not execute
-    returns a fresh default if its kind is always written and raises
-    ``AttributeError`` otherwise, as does reading a build measurement that was
-    not recorded. These keys cannot be assigned on the experiment result; set
-    them on the run result.
+    Every stage result field can be read directly on the experiment result
+    (``result.exec_time``, ``result.verified``), under the name
+    :meth:`StageResult.attribute_name` gives it. Reading one of a completed
+    stage returns the stored value; reading one of a stage that did not
+    complete returns a fresh default if its kind sets ``default_when_absent``
+    and raises ``AttributeError`` otherwise, as does reading a build
+    measurement that was not recorded. These attributes cannot be assigned on
+    the experiment result; set them on the stage result.
 
     Attributes
     ----------
-    runs : dict of str to RunResult
-        Typed run results by run kind.
+    stages : dict of str to StageOutcome
+        Outcome of each stage by kind.
     executed : bool
-        Whether every run of the chain executed (without a crash).
+        Whether every stage of the chain completed.
     failed : bool
-        Whether the experiment ultimately failed (e.g., compilation or runtime
-        error).
+        Whether a stage failed or the experiment failed outside any stage
+        (e.g., recording load, worker crash).
+    error : str
+        Description of a failure outside any stage; a failed stage holds its
+        own error.
     start_time : str
         ISO 8601 timestamp for when the experiment started.
     end_time : str
         ISO 8601 timestamp for when the experiment finished.
     gpu_id : int
         Identifier of the GPU device on which the experiment ran.
-    error : str
-        Error description, usually set by the TunerHandler on crash
     """
 
     def __init__(
         self,
-        runs: Iterable[RunResult] = (),
+        stages: Iterable[Union[StageOutcome, StageResult]] = (),
         *,
-        executed: bool = False,
+        executed: Optional[bool] = None,
         failed: bool = False,
+        error: str = "",
         start_time: str = "",
         end_time: str = "",
         gpu_id: int = 0,
-        error: str = "",
-        **run_fields: Any,
+        **stage_attributes: Any,
     ):
         """
         Parameters
         ----------
-        runs : iterable of RunResult
-            Typed results of the runs that executed, at most one per kind, in
-            chain order.
-        run_fields
-            Run result fields by their flat keys, read the way
-            :meth:`from_dict` reads a dictionary without ``runs``. A kind
-            cannot be given both ways.
+        stages : iterable of StageOutcome or StageResult
+            Outcomes of the stages of the chain, at most one per kind, in chain
+            order. A bare result stands for a stage that completed with it.
+        executed : bool, optional
+            Defaults to whether there are stages and every one completed.
+        failed : bool
+            Whether the experiment failed outside any stage; a failed stage
+            sets it too.
+        stage_attributes
+            Stage result attributes by name, read the way :meth:`from_dict`
+            reads the deprecated flat format. A kind cannot be given both ways.
         """
-        self.runs: Dict[str, RunResult] = {}
-        for run_result in runs:
-            if _RUN_RESULT_TYPES.get(run_result.kind) is not type(run_result):
-                raise TypeError(
-                    f"{type(run_result).__name__} is not the registered result "
-                    f"type of run kind {run_result.kind!r}"
-                )
-            if run_result.kind in self.runs:
-                raise ValueError(f"Duplicate result for run kind {run_result.kind!r}")
-            self.runs[run_result.kind] = run_result
-        self.executed = executed
-        self.failed = failed
-        self.start_time = start_time
-        self.end_time = end_time
-        self.gpu_id = gpu_id
-        self.error = error
+        self.stages: Dict[str, StageOutcome] = {}
+        for stage in stages:
+            if isinstance(stage, StageResult):
+                stage = StageOutcome.completed(stage)
+            self._add_stage(stage)
 
-        unknown = sorted(set(run_fields) - set(_RUN_RESULT_KEY_OWNERS))
+        unknown = sorted(set(stage_attributes) - set(_STAGE_RESULT_ATTRIBUTE_OWNERS))
         if unknown:
             raise TypeError(f"Unknown experiment result fields: {', '.join(unknown)}")
-        for kind, result_type in _RUN_RESULT_TYPES.items():
+        for kind, result_type in _STAGE_RESULT_TYPES.items():
             given = {
-                key: value
-                for key, value in run_fields.items()
-                if _RUN_RESULT_KEY_OWNERS[key] is result_type
+                name: value
+                for name, value in stage_attributes.items()
+                if _STAGE_RESULT_ATTRIBUTE_OWNERS[name] is result_type
             }
             if not given:
                 continue
-            if kind in self.runs:
+            if kind in self.stages:
                 raise ValueError(
-                    f"Run kind {kind!r} was given both as a result and as fields"
+                    f"Stage kind {kind!r} was given both as an outcome and as "
+                    "attributes"
                 )
             if not result_type._flat_values_are_defaults(given):
-                self.runs[kind] = result_type.from_flat(given)
+                self._add_stage(StageOutcome.completed(result_type.from_flat(given)))
+
+        if executed is None:
+            executed = bool(self.stages) and all(
+                stage.status is StageStatus.COMPLETED
+                for stage in self.stages.values()
+            )
+        self.executed = executed
+        self.failed = failed or any(
+            stage.status is StageStatus.FAILED for stage in self.stages.values()
+        )
+        self.error = error
+        self.start_time = start_time
+        self.end_time = end_time
+        self.gpu_id = gpu_id
+
+    def _add_stage(self, stage: StageOutcome) -> None:
+        if stage.result is not None and (
+            _STAGE_RESULT_TYPES.get(stage.kind) is not type(stage.result)
+        ):
+            raise TypeError(
+                f"{type(stage.result).__name__} is not the registered result "
+                f"type of stage kind {stage.kind!r}"
+            )
+        if stage.kind in self.stages:
+            raise ValueError(f"Duplicate outcome for stage kind {stage.kind!r}")
+        self.stages[stage.kind] = stage
+
+    def _completed_result(self, kind: str) -> Optional[StageResult]:
+        stage = self.__dict__.get("stages", {}).get(kind)
+        if stage is None or stage.status is not StageStatus.COMPLETED:
+            return None
+        return stage.result
 
     def __getattr__(self, name: str) -> Any:
-        owner = _RUN_RESULT_KEY_OWNERS.get(name)
+        owner = _STAGE_RESULT_ATTRIBUTE_OWNERS.get(name)
         if owner is None:
             raise AttributeError(
                 f"{type(self).__name__!r} object has no attribute {name!r}"
             )
-        run_result = self.__dict__.get("runs", {}).get(owner.kind)
-        if run_result is None:
-            if not owner.always_written:
+        stage_result = self._completed_result(owner.kind)
+        if stage_result is None:
+            if not owner.default_when_absent:
                 raise AttributeError(
-                    f"{name!r} belongs to the {owner.kind!r} run, which did not execute"
+                    f"{name!r} belongs to the {owner.kind!r} stage, which did "
+                    "not complete"
                 )
-            run_result = owner()
-        flat = run_result.to_flat()
+            stage_result = owner()
+        flat = stage_result.to_flat()
         if name not in flat:
             raise AttributeError(
                 f"{name!r} was not recorded; {owner.unrecorded_build_hint}"
@@ -579,27 +745,38 @@ class ExperimentResult:
         return flat[name]
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name in _RUN_RESULT_KEY_OWNERS:
+        if name in _STAGE_RESULT_ATTRIBUTE_OWNERS:
             raise AttributeError(
-                f"{name!r} belongs to the {_RUN_RESULT_KEY_OWNERS[name].kind!r} run "
-                "result; set it there"
+                f"{name!r} belongs to the "
+                f"{_STAGE_RESULT_ATTRIBUTE_OWNERS[name].kind!r} stage result; "
+                "set it there"
             )
         super().__setattr__(name, value)
 
     @property
     def verification(self) -> Optional[VerificationResult]:
-        """The verification run's result, or ``None`` if it did not execute."""
-        return self.runs.get(VerificationResult.kind)
+        """The verification stage's result, or ``None`` if it did not complete."""
+        return self._completed_result(VerificationResult.kind)
 
     @property
     def timing(self) -> Optional[TimingResult]:
-        """The timing run's result, or ``None`` if it did not execute."""
-        return self.runs.get(TimingResult.kind)
+        """The timing stage's result, or ``None`` if it did not complete."""
+        return self._completed_result(TimingResult.kind)
 
     @property
     def verified(self) -> bool:
-        """Whether a verification run executed and the replay matched the recording."""
+        """Whether a verification stage completed and the replay matched the recording."""
         return self.verification is not None and self.verification.verified
+
+    @property
+    def failure_message(self) -> str:
+        """The experiment's own error, else the error of its failed stage, else ``""``."""
+        if self.error:
+            return self.error
+        for stage in self.stages.values():
+            if stage.status is StageStatus.FAILED:
+                return stage.error
+        return ""
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ExperimentResult):
@@ -610,25 +787,19 @@ class ExperimentResult:
         fields_repr = ", ".join(f"{k}={v!r}" for k, v in self.__dict__.items())
         return f"ExperimentResult({fields_repr})"
 
-    def _unexecuted_defaults(self) -> Dict[str, Any]:
-        flat: Dict[str, Any] = {}
-        for kind, result_type in _RUN_RESULT_TYPES.items():
-            if result_type.always_written and kind not in self.runs:
-                flat.update(result_type().to_flat())
-        return flat
-
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ExperimentResult":
         """
-        Construct an experiment result from a flat dictionary.
+        Construct an experiment result from a dictionary.
 
         Parameters
         ----------
         data : dict
-            Dictionary containing result fields, as written by :meth:`to_dict`
-            (see the class docstring). Absent fields keep their default
-            values, so dictionaries written before a field existed still load.
-            The values are copied.
+            Dictionary as written by :meth:`to_dict` (see the class
+            docstring), or in the deprecated flat format, which emits a
+            ``DeprecationWarning``. Absent fields keep their default values,
+            so dictionaries written before a field existed still load. The
+            values are copied.
 
         Returns
         -------
@@ -638,38 +809,32 @@ class ExperimentResult:
         Raises
         ------
         ValueError
-            If ``runs`` names a kind whose result type is not registered.
+            If a completed stage's kind has no registered result type.
         TypeError
-            If ``data`` holds a key that no experiment field or listed run owns.
+            If ``data`` holds a key that no experiment field or stage owns.
         """
         data = copy.deepcopy(dict(data))
-        kinds = data.pop(_RUNS_KEY, None)
-        if kinds is None:
+        stages = data.pop(_STAGES_KEY, None)
+        if stages is None:
+            warnings.warn(
+                "Experiment results in the flat format, without 'stages', are "
+                "deprecated; saving this result again writes it in the nested "
+                "format with one entry per stage under 'stages'",
+                DeprecationWarning,
+                stacklevel=2,
+            )
             return cls(**data)
-        experiment_fields = {
-            name: data.pop(name) for name in _EXPERIMENT_FIELDS if name in data
-        }
-        runs = []
-        owned_keys = set()
-        for kind in kinds:
-            result_type = _RUN_RESULT_TYPES.get(kind)
-            if result_type is None:
-                raise ValueError(
-                    f"Unknown run kind {kind!r} in experiment result; import the "
-                    "module that defines its result type (registered with "
-                    "@register_run_result) before loading the result"
-                )
-            runs.append(result_type.from_flat(data))
-            owned_keys.update(result_type._flat_keys())
-        result = cls(runs, **experiment_fields)
-        unknown = sorted(set(data) - owned_keys - set(result._unexecuted_defaults()))
+        unknown = sorted(set(data) - set(_EXPERIMENT_FIELDS))
         if unknown:
             raise TypeError(f"Unknown experiment result fields: {', '.join(unknown)}")
-        return result
+        return cls(
+            [StageOutcome.from_dict(kind, entry) for kind, entry in stages.items()],
+            **data,
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         """
-        Convert the result record to a flat dictionary.
+        Convert the result record to a dictionary.
 
         Returns
         -------
@@ -677,9 +842,8 @@ class ExperimentResult:
             A JSON-/YAML-serializable dictionary representation of the result
             (see the class docstring for its keys).
         """
-        flat = {name: getattr(self, name) for name in _EXPERIMENT_FIELDS}
-        for run_result in self.runs.values():
-            flat.update(run_result.to_flat())
-        flat.update(self._unexecuted_defaults())
-        flat[_RUNS_KEY] = list(self.runs)
-        return copy.deepcopy(flat)
+        data: Dict[str, Any] = {name: getattr(self, name) for name in _EXPERIMENT_FIELDS}
+        data[_STAGES_KEY] = {
+            kind: stage.to_dict() for kind, stage in self.stages.items()
+        }
+        return copy.deepcopy(data)

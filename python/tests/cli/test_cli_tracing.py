@@ -31,9 +31,9 @@ def test_replay_and_tuning_host_trace(recorded_execution, tmp_path):
     trace_dir = tmp_path / "replay-traces"
     enabled = run_python(args, trace_dir)
     for report in (disabled, enabled):
-        assert report["Result"]["verified"]
+        assert report["Result"]["stages"]["verification"]["verified"]
         assert report["Result"]["executed"]
-        assert len(report["Result"]["exec_time"]) == 4
+        assert len(report["Result"]["stages"]["timing"]["exec_time"]) == 4
     assert disabled["Replay-config"] == enabled["Replay-config"]
     
     path, = trace_dir.glob("*.json")

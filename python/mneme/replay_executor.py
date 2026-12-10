@@ -14,9 +14,9 @@ At a high level, an "experiment" in Mneme is:
   3) Link recorded LLVM IR modules into a single IR module suitable for replay.
   4) Apply optional IR specializations (arguments, launch dims, launch bounds).
   5) Run an optimization pipeline and generate a device object.
-  6) Execute a chain of runs (see :mod:`mneme.replay_runs`): by default a
-     verification run that compares the device memory with the recorded
-     epilogue, then a timing run that collects timing/resource metrics.
+  6) Execute a chain of stages (see :mod:`mneme.replay_stages`): by default a
+     verification stage that compares the device memory with the recorded
+     epilogue, then a timing stage that collects timing/resource metrics.
 
 Worker processes amortize initialization costs by reusing a single executor.
 
@@ -46,13 +46,13 @@ from mneme.mneme_types import BuildStats, ExperimentConfiguration, ExperimentRes
 from mneme.pass_plugins import resolve_pass_plugins
 from mneme.proteus import jit
 from mneme.recorded_execution import RecordedExecution
-from mneme.replay_runs import (
+from mneme.replay_stages import (
     BuildArtifact,
     ChainOutcome,
     PreparedIR,
     ReplayExperiment,
-    RunChain,
-    default_run_chain,
+    StageChain,
+    default_stage_chain,
 )
 
 
@@ -75,7 +75,7 @@ class BaseExecutor:
       * one kernel instance inside that database (record_id), inferred when the
         database contains exactly one instance,
       * one GPU device (device_id),
-      * and the run chain every experiment executes (run_chain).
+      * and the stage chain every experiment executes (stage_chain).
 
     Responsibilities
     ---------------
@@ -90,8 +90,8 @@ class BaseExecutor:
         - _optimize(): run pass pipeline / O-level selection
         - _codegen(): lower to a device object (MemBufferRef)
         - prepare_ir(): preprocess a clone of the IR and optionally purge auto-init
-        - build(): optimize and lower prepared IR, measuring each stage
-        - execute(): execute the run chain on one configuration
+        - build(): optimize and lower prepared IR, measuring each step
+        - execute(): execute the stage chain on one configuration
 
     Lifecycle
     ---------
@@ -120,19 +120,19 @@ class BaseExecutor:
         self,
         record_db: str = "",
         record_id: Optional[str] = None,
-        run_chain: Optional[RunChain] = None,
+        stage_chain: Optional[StageChain] = None,
         device_id: int = 0,
         pass_plugins: Sequence[str] = (),
     ):
         """
         Parameters
         ----------
-        run_chain : RunChain, optional
-            Runs every experiment executes; ``default_run_chain()`` when omitted.
+        stage_chain : StageChain, optional
+            Stages every experiment executes; ``default_stage_chain()`` when omitted.
             The chain prepares the process before any device call.
         """
-        self.run_chain = run_chain if run_chain is not None else default_run_chain()
-        self.run_chain.prepare_process()
+        self.stage_chain = stage_chain if stage_chain is not None else default_stage_chain()
+        self.stage_chain.prepare_process()
         self.record_db = record_db
         self.device_id = device_id
         with tracing.span(
@@ -513,7 +513,7 @@ class BaseExecutor:
         root_ir: ModuleRef,
     ) -> ChainOutcome:
         """
-        Execute the run chain on one configuration of the recorded kernel.
+        Execute the stage chain on one configuration of the recorded kernel.
 
         Parameters
         ----------
@@ -526,8 +526,8 @@ class BaseExecutor:
         Returns
         -------
         ChainOutcome
-            The results of the runs that executed, whether every run executed,
-            and the build the last run used.
+            The outcome of every stage and the build the last building stage
+            used.
 
         Raises
         ------
@@ -537,7 +537,7 @@ class BaseExecutor:
         if self._prologue._state is None or self._epilogue._state is None:
             raise RuntimeError("States should never be none when executing a kernel")
 
-        return self.run_chain.execute(ReplayExperiment(self, config, root_ir))
+        return self.stage_chain.execute(ReplayExperiment(self, config, root_ir))
 
 
 class TuneWorker(BaseExecutor):
@@ -550,7 +550,7 @@ class TuneWorker(BaseExecutor):
     kernel under a given :class:`ExperimentConfiguration`.
 
     A worker process typically:
-      1) Prepares the process for its run chain and selects a GPU device.
+      1) Prepares the process for its stage chain and selects a GPU device.
       2) Loads the recorded execution (record DB + record ID).
       3) Links the recorded LLVM IR into a single module (``link_ir``).
       4) Enters a message-processing loop (see :meth:`run`) to evaluate configurations.
@@ -560,16 +560,28 @@ class TuneWorker(BaseExecutor):
     * The public entry point for the worker process is :meth:`run`, which is designed
       to be used as a multiprocessing target.
     * Per-request execution is handled by :meth:`process_payload`, which executes
-      the run chain under the provided configuration.
+      the stage chain under the provided configuration.
     * The worker process should construct a single TuneWorker and reuse it for
       multiple requests to amortize startup overhead.
+    * After a stage fails with an error that may have left the device unusable,
+      the worker sends its result and exits; its handle starts a fresh one.
+
+    Attributes
+    ----------
+    needs_fresh_process : bool
+        Whether the last request had a stage fail with an error other than one
+        known to be raised on the host before touching the device.
     """
+
+    _HOST_SIDE_ERRORS = (jit.InvalidPassPipelineError,)
+
+    needs_fresh_process = False
 
     def process_payload(
         self, ir_module, config: ExperimentConfiguration
     ) -> ExperimentResult:
         """
-        Execute one tuning request: run the chain on the kernel under ``config``.
+        Execute one tuning request: execute the chain on the kernel under ``config``.
 
         Parameters
         ----------
@@ -583,18 +595,17 @@ class TuneWorker(BaseExecutor):
         Returns
         -------
         ExperimentResult
-            The results of the runs that executed, with start and end timestamps
-            (ISO 8601, UTC) and the GPU id. An invalid pass pipeline is reported
-            as a failed result instead of raising.
+            The outcome of every stage, with start and end timestamps (ISO 8601,
+            UTC) and the GPU id. A stage that raises, e.g. on an invalid pass
+            pipeline, is reported as failed instead of raising.
         """
         start_time = datetime.now(timezone.utc).isoformat()
-        try:
-            outcome = self.execute(config, ir_module)
-            result = ExperimentResult(
-                outcome.results.values(), executed=outcome.executed_every_run
-            )
-        except jit.InvalidPassPipelineError as error:
-            result = ExperimentResult(failed=True, error=str(error))
+        outcome = self.execute(config, ir_module)
+        self.needs_fresh_process = any(
+            not isinstance(error, self._HOST_SIDE_ERRORS)
+            for error in outcome.errors.values()
+        )
+        result = ExperimentResult(outcome.stages.values())
         result.start_time = start_time
         result.end_time = datetime.now(timezone.utc).isoformat()
         result.gpu_id = self.device_id
@@ -610,7 +621,7 @@ class TuneWorker(BaseExecutor):
         device_id: int,
         results_db_dir: str,
         state: Event,
-        run_chain: RunChain,
+        stage_chain: StageChain,
         pass_plugins: Sequence[str] = (),
     ):
         """
@@ -650,8 +661,8 @@ class TuneWorker(BaseExecutor):
             Identifier of the recorded kernel instance inside ``record_db``.
         device_id : int
             GPU device index to which this worker process is pinned.
-        run_chain : RunChain
-            Runs every experiment executes.
+        stage_chain : StageChain
+            Stages every experiment executes.
         pass_plugins : Sequence[str]
             Pass plugin libraries the worker loads into the JIT.
         results_db_dir : str
@@ -681,7 +692,7 @@ class TuneWorker(BaseExecutor):
             record_db=record_db,
             record_id=record_id,
             device_id=device_id,
-            run_chain=run_chain,
+            stage_chain=stage_chain,
             pass_plugins=pass_plugins,
         )
         # Open GPU memory, setup prologue epilogue and create a single
@@ -735,6 +746,13 @@ class TuneWorker(BaseExecutor):
                             "llvm_ir": "",
                         }
                     )
+                    if worker.needs_fresh_process:
+                        logger.error(
+                            f"Worker {worker.device_id} exits after a failed stage "
+                            "that may have left the device unusable; a fresh "
+                            "worker replaces it"
+                        )
+                        break
                 else:
                     logger.warning(f"Received unknown message {msg}")
 

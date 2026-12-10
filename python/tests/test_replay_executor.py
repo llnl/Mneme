@@ -9,9 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 import pytest
 
-from mneme import replay_runs
-from mneme.mneme_types import BuildStats
-from mneme.replay_runs import BuildArtifact, TimingRun, VerificationRun
+from mneme import replay_stages
+from mneme.mneme_types import (
+    BuildStats,
+    StageOutcome,
+    StageStatus,
+    TimingResult,
+    VerificationResult,
+)
+from mneme.replay_stages import BuildArtifact, TimingStage, VerificationStage
 
 
 MODULE_PATH = "mneme.replay_executor"
@@ -179,12 +185,12 @@ def _reload_executor_module(monkeypatch):
     """
     tracing.traced decorators are applied at import time, so the module is
     reloaded after a test enables tracing. The profiler is stubbed because
-    executors prepare their run chain's process on construction.
+    executors prepare their stage chain's process on construction.
     """
     mod = importlib.import_module(MODULE_PATH)
     mod = importlib.reload(mod)
-    monkeypatch.setattr(replay_runs, "init_profiler", lambda: None, raising=True)
-    monkeypatch.setattr(replay_runs, "GpuKernelTimer", FakeGpuKernelTimer, raising=True)
+    monkeypatch.setattr(replay_stages, "init_profiler", lambda: None, raising=True)
+    monkeypatch.setattr(replay_stages, "GpuKernelTimer", FakeGpuKernelTimer, raising=True)
     monkeypatch.setattr(mod.jit, "register_pass_plugin", lambda path: None, raising=True)
     monkeypatch.setattr(mod.jit, "check_pass_plugin", lambda path: None, raising=True)
     return mod
@@ -259,21 +265,21 @@ def test_trace_pipeline_covers_stages_and_preserves_execution(
     monkeypatch.setattr(mod.jit, "codegen_object", codegen)
     function = FakeDeviceFunction()
     monkeypatch.setattr(
-        replay_runs.DeviceModule, "from_MemBuffer",
+        replay_stages.DeviceModule, "from_MemBuffer",
         lambda _: FakeDeviceModule(device_func=function),
     )
     executor = mod.BaseExecutor(
         record_db=record_db,
         record_id="rid",
-        run_chain=replay_runs.default_run_chain(iterations=3),
+        stage_chain=replay_stages.default_stage_chain(iterations=3),
     )
     executor.link_ir()
     with executor:
         config = mod.ExperimentConfiguration()
         outcome = executor.execute(config, mod.parse_assembly(""))
 
-    assert outcome.results["verification"].verified is verified
-    assert outcome.executed_every_run
+    assert outcome.stages["verification"].result.verified is verified
+    assert outcome.stages["timing"].status is StageStatus.COMPLETED
     assert calls == ["default<O3>", "codegen"]
     assert [call[-1] for call in function.profile_calls] == [1, 5]
     names = {event["name"] for event in events}
@@ -297,8 +303,8 @@ def test_trace_pipeline_covers_stages_and_preserves_execution(
     assert len(flushes) >= 5
 
 
-def test_trace_flushes_when_an_executor_stage_raises(monkeypatch):
-    """make sure trace files are still flushed after an exception"""
+def test_failed_stage_is_recorded_traced_and_cancels_later_stages(monkeypatch):
+    """a stage that raises fails the experiment; the trace still flushes"""
 
     events, flushes = _capture_tracing(monkeypatch)
     mod = _reload_executor_module(monkeypatch)
@@ -313,10 +319,17 @@ def test_trace_flushes_when_an_executor_stage_raises(monkeypatch):
         raise RuntimeError("build failed")
 
     monkeypatch.setattr(executor, "build", fail)
-    with pytest.raises(RuntimeError, match="build failed"):
-        executor.execute(mod.ExperimentConfiguration(), mod.parse_assembly(""))
-    experiment, = [e for e in events if e["name"] == "experiment"]
-    assert experiment["args"]["error"] == "RuntimeError"
+    outcome = executor.execute(mod.ExperimentConfiguration(), mod.parse_assembly(""))
+    assert outcome.stages == {
+        "verification": StageOutcome.failed("verification", "build failed"),
+        "timing": StageOutcome.cancelled("timing"),
+    }
+    assert outcome.last_artifact is None
+    result = mod.ExperimentResult(outcome.stages.values())
+    assert (result.executed, result.failed, result.error) == (False, True, "")
+    stage, = [e for e in events if e["name"] == "execution.verification"]
+    assert stage["args"]["error"] == "RuntimeError"
+    assert "execution.timing" not in {e["name"] for e in events}
     assert flushes == [len(events)]
     executor.close()
 
@@ -332,7 +345,7 @@ def test_baseexecutor_init_sets_gpu_affinity_and_loads_records(monkeypatch):
         device_calls.append("set_device")
 
     monkeypatch.setattr(
-        replay_runs, "init_profiler", lambda: device_calls.append("init_profiler")
+        replay_stages, "init_profiler", lambda: device_calls.append("init_profiler")
     )
 
     def fake_get_arch():
@@ -357,9 +370,9 @@ def test_baseexecutor_init_sets_gpu_affinity_and_loads_records(monkeypatch):
         mod.RecordedExecution, "from_json", staticmethod(fake_from_json), raising=True
     )
 
-    run_chain = replay_runs.default_run_chain(iterations=5)
+    stage_chain = replay_stages.default_stage_chain(iterations=5)
     ex = mod.BaseExecutor(
-        record_db="db.json", record_id="rid", device_id=3, run_chain=run_chain
+        record_db="db.json", record_id="rid", device_id=3, stage_chain=stage_chain
     )
 
     assert ex.records is rec
@@ -369,7 +382,7 @@ def test_baseexecutor_init_sets_gpu_affinity_and_loads_records(monkeypatch):
     assert ex.num_devices == 8
     assert calls["set_device"] == [3]
     assert calls["from_json"] == ["db.json"]
-    assert ex.run_chain is run_chain
+    assert ex.stage_chain is stage_chain
     assert device_calls == ["init_profiler", "set_device"]
 
 
@@ -662,7 +675,7 @@ def test_prepare_and_build_measure_stages_and_obj_size(monkeypatch, purge_autoin
 
 
 @pytest.mark.parametrize("record_build_stats", [False, True])
-def test_runs_record_resource_usage_and_noop_verifies(monkeypatch, record_build_stats):
+def test_stages_record_resource_usage_and_noop_verifies(monkeypatch, record_build_stats):
     mod = _reload_executor_module(monkeypatch)
     _patch_executor_init_dependencies(
         monkeypatch, mod, FakeRecordedExecution(FakeKernelDescr(kernel_name="K"))
@@ -679,7 +692,7 @@ def test_runs_record_resource_usage_and_noop_verifies(monkeypatch, record_build_
 
     device_func = FakeDeviceFunction()
     monkeypatch.setattr(
-        replay_runs.DeviceModule,
+        replay_stages.DeviceModule,
         "from_MemBuffer",
         staticmethod(lambda mb: FakeDeviceModule(device_func=device_func)),
         raising=True,
@@ -690,7 +703,7 @@ def test_runs_record_resource_usage_and_noop_verifies(monkeypatch, record_build_
 
     def fake_prepare_ir(cfg, root_ir, purge_autoinit):
         prepared_purges.append(purge_autoinit)
-        return replay_runs.PreparedIR(
+        return replay_stages.PreparedIR(
             root_ir.clone(), 0.0, purge_changed=purge_autoinit
         )
 
@@ -700,18 +713,18 @@ def test_runs_record_resource_usage_and_noop_verifies(monkeypatch, record_build_
 
     monkeypatch.setattr(ex, "prepare_ir", fake_prepare_ir, raising=True)
     monkeypatch.setattr(ex, "build", fake_build, raising=True)
-    experiment = replay_runs.ReplayExperiment(
+    experiment = replay_stages.ReplayExperiment(
         ex, mod.ExperimentConfiguration(), FakeModule()
     )
 
-    verification = VerificationRun(record_build_stats=record_build_stats).execute(
+    verification = VerificationStage(record_build_stats=record_build_stats).execute(
         experiment
     )
-    TimingRun(iterations=1, warmup=0).execute(experiment)
-    timing = TimingRun(iterations=5, warmup=2).execute(experiment)
+    TimingStage(iterations=1, warmup=0).execute(experiment)
+    timing = TimingStage(iterations=5, warmup=2).execute(experiment)
 
     # The purge changed the IR, so each variant is built once per experiment;
-    # the second timing run reuses the purged build.
+    # the second timing stage reuses the purged build.
     assert prepared_purges == [True, False]
     assert len(built) == 2
     assert [call[2:4] for call in device_func.profile_calls] == [("P", "E")] * 3
@@ -736,7 +749,7 @@ def test_runs_record_resource_usage_and_noop_verifies(monkeypatch, record_build_
         pytest.param(False, False, False, id="time-after-failure"),
     ],
 )
-def test_execute_orchestrates_verification_and_timing_run(
+def test_execute_orchestrates_verification_and_timing_stages(
     monkeypatch, has_auto_init, verified, short_circuit
 ):
     mod = _reload_executor_module(monkeypatch)
@@ -771,21 +784,22 @@ def test_execute_orchestrates_verification_and_timing_run(
 
     monkeypatch.setattr(mod.jit, "optimize", lambda *args: None)
     monkeypatch.setattr(mod.jit, "codegen_object", codegen)
-    monkeypatch.setattr(replay_runs.DeviceModule, "from_MemBuffer", staticmethod(load))
+    monkeypatch.setattr(replay_stages.DeviceModule, "from_MemBuffer", staticmethod(load))
 
     with mod.BaseExecutor(
         record_db="x",
         record_id="rid",
-        run_chain=replay_runs.default_run_chain(
+        stage_chain=replay_stages.default_stage_chain(
             iterations=3, short_circuit=short_circuit
         ),
     ) as executor:
         outcome = executor.execute(mod.ExperimentConfiguration(), ir)
 
     timed = verified or not short_circuit
-    assert outcome.results["verification"].verified is verified
-    assert outcome.executed_every_run is timed
-    assert ("timing" in outcome.results) is timed
+    assert outcome.stages["verification"].result.verified is verified
+    assert (outcome.stages["timing"].status is StageStatus.COMPLETED) is timed
+    if not timed:
+        assert outcome.stages["timing"] == StageOutcome.cancelled("timing")
     assert len(builds) == (2 if has_auto_init and timed else 1)
 
     verification_ir, verification_buffer = builds[0]
@@ -795,7 +809,7 @@ def test_execute_orchestrates_verification_and_timing_run(
     if timed:
         timing_ir, timing_buffer = builds[-1]
         assert '!"auto-init"' not in str(timing_ir)
-        assert outcome.results["timing"].build.obj_size == timing_buffer.get_size()
+        assert outcome.stages["timing"].result.build.obj_size == timing_buffer.get_size()
         expected_loads.append(timing_buffer)
         expected_launches.append(5)
     assert loaded == expected_loads
@@ -805,16 +819,16 @@ def test_execute_orchestrates_verification_and_timing_run(
 
 
 @pytest.mark.parametrize(
-    "runs, message",
+    "stages, message",
     [
-        ((), "at least one run"),
-        ((TimingRun(), VerificationRun(), TimingRun(warmup=0)), "repeated: timing"),
+        ((), "at least one stage"),
+        ((TimingStage(), VerificationStage(), TimingStage(warmup=0)), "repeated: timing"),
     ],
     ids=["empty", "repeated-kind"],
 )
-def test_run_chain_rejects_empty_or_repeated_kinds(runs, message):
+def test_stage_chain_rejects_empty_or_repeated_kinds(stages, message):
     with pytest.raises(ValueError, match=message):
-        replay_runs.RunChain(runs)
+        replay_stages.StageChain(stages)
 
 
 def test_executor_registers_pass_plugins_after_its_own(monkeypatch, tmp_path):
@@ -860,7 +874,13 @@ def test_tuneworker_process_payload_sets_timestamps_and_gpu_id(monkeypatch):
 
     # Patch execute to avoid deeper pipeline.
     def fake_execute(self, cfg, ir_mod):
-        return replay_runs.ChainOutcome({}, True, None)
+        return replay_stages.ChainOutcome(
+            {
+                "verification": StageOutcome.completed(VerificationResult()),
+                "timing": StageOutcome.completed(TimingResult()),
+            },
+            None,
+        )
 
     monkeypatch.setattr(mod.BaseExecutor, "execute", fake_execute, raising=True)
 
@@ -872,7 +892,23 @@ def test_tuneworker_process_payload_sets_timestamps_and_gpu_id(monkeypatch):
     assert res.executed is True
 
 
-def test_tuneworker_process_payload_reports_invalid_pipeline(monkeypatch):
+@pytest.mark.parametrize(
+    "make_error, status, needs_fresh_process",
+    [
+        (
+            lambda jit: jit.InvalidPassPipelineError(
+                "Invalid LLVM pass pipeline 'defualt<O3>': unknown pass name 'defualt<O3>'"
+            ),
+            "compile_error",
+            False,
+        ),
+        (lambda jit: RuntimeError("unknown pass name 'defualt<O3>'"), "runtime_error", True),
+    ],
+    ids=["invalid-pipeline", "other-error"],
+)
+def test_tuneworker_process_payload_reports_failed_stage(
+    monkeypatch, make_error, status, needs_fresh_process
+):
     classify_result = pytest.importorskip(
         "mneme.tuning.session",
         reason="tune tests need optuna",
@@ -891,23 +927,30 @@ def test_tuneworker_process_payload_reports_invalid_pipeline(monkeypatch):
 
     worker = mod.TuneWorker(record_db="x", record_id="rid", device_id=2)
 
-    def fake_execute(self, cfg, ir_mod):
-        raise mod.jit.InvalidPassPipelineError(
-            "Invalid LLVM pass pipeline 'defualt<O3>': unknown pass name 'defualt<O3>'"
+    def fake_optimize(*args):
+        raise make_error(mod.jit)
+
+    monkeypatch.setattr(mod.jit, "optimize", fake_optimize, raising=True)
+
+    with worker:
+        res = worker.process_payload(
+            mod.parse_assembly(""), mod.ExperimentConfiguration()
         )
-
-    monkeypatch.setattr(mod.BaseExecutor, "execute", fake_execute, raising=True)
-
-    res = worker.process_payload(FakeModule("root"), mod.ExperimentConfiguration())
 
     assert res.failed is True
     assert res.executed is False
-    assert "unknown pass name 'defualt<O3>'" in res.error
-    assert classify_result(res) == "compile_error"
+    assert res.error == ""
+    assert "unknown pass name 'defualt<O3>'" in res.stages["verification"].error
+    assert res.stages["timing"].status is StageStatus.CANCELLED
+    assert classify_result(res) == status
+    assert worker.needs_fresh_process is needs_fresh_process
 
 
+@pytest.mark.parametrize("needs_fresh_process", [False, True], ids=["reused", "exits"])
 @pytest.mark.parametrize("short_circuit", [False, True])
-def test_tuneworker_run_process_and_terminate(monkeypatch, tmp_path, short_circuit):
+def test_tuneworker_run_process_and_terminate(
+    monkeypatch, tmp_path, short_circuit, needs_fresh_process
+):
     events, flushes = _capture_tracing(monkeypatch)
     mod = _reload_executor_module(monkeypatch)
 
@@ -924,11 +967,12 @@ def test_tuneworker_run_process_and_terminate(monkeypatch, tmp_path, short_circu
     pass_plugins = ["/path/libMyPass.so"]
 
     class FakeWorker:
-        def __init__(self, record_db, record_id, device_id, run_chain, pass_plugins):
+        def __init__(self, record_db, record_id, device_id, stage_chain, pass_plugins):
             self.record_db = record_db
             self.record_id = record_id
             self.device_id = device_id
-            worker_options.append((run_chain, pass_plugins))
+            self.needs_fresh_process = needs_fresh_process
+            worker_options.append((stage_chain, pass_plugins))
 
         def link_ir(self):
             return FakeModule("root_ir")
@@ -972,9 +1016,10 @@ def test_tuneworker_run_process_and_terminate(monkeypatch, tmp_path, short_circu
             "data": mod.ExperimentConfiguration().to_dict(),
         }
     )
+    req_q.put({"payload": "process", "exp_id": 8, "data": {"grid": {}, "block": {}}})
     req_q.put({"payload": "terminate"})
 
-    run_chain = replay_runs.default_run_chain(iterations=3, short_circuit=short_circuit)
+    stage_chain = replay_stages.default_stage_chain(iterations=3, short_circuit=short_circuit)
 
     # Call the saved real staticmethod
     real_run(
@@ -985,21 +1030,27 @@ def test_tuneworker_run_process_and_terminate(monkeypatch, tmp_path, short_circu
         device_id=0,
         results_db_dir=str(tmp_path),
         state=state,
-        run_chain=run_chain,
+        stage_chain=stage_chain,
         pass_plugins=pass_plugins,
     )
 
-    assert worker_options == [(run_chain, pass_plugins)]
+    assert worker_options == [(stage_chain, pass_plugins)]
     assert state.set_called == 1
     assert set_ir_calls == ["replacement asm"]
-    assert process_ir_names == ["replacement_ir_clone"]
     msg = resp_q.get_nowait()
     assert msg["payload"] == "result"
     assert msg["exp_id"] == 7
     assert isinstance(msg["data"], dict)
     assert msg["llvm_ir"] == ""
-    request, = [event for event in events if event["name"] == "tuning.request"]
-    assert request["args"]["request_id"] == 7
+    requests = [e["args"]["request_id"] for e in events if e["name"] == "tuning.request"]
+    if needs_fresh_process:
+        assert process_ir_names == ["replacement_ir_clone"]
+        assert requests == [7]
+        assert resp_q.empty()
+    else:
+        assert process_ir_names == ["replacement_ir_clone"] * 2
+        assert requests == [7, 8]
+        assert resp_q.get_nowait()["exp_id"] == 8
     assert len(flushes) >= 2
 
 
@@ -1017,7 +1068,7 @@ def test_tuneworker_run_logs_failed_set_ir(monkeypatch, tmp_path):
     )
 
     class FakeWorker:
-        def __init__(self, record_db, record_id, device_id, run_chain, pass_plugins):
+        def __init__(self, record_db, record_id, device_id, stage_chain, pass_plugins):
             self.device_id = device_id
 
         def link_ir(self):
@@ -1059,7 +1110,7 @@ def test_tuneworker_run_logs_failed_set_ir(monkeypatch, tmp_path):
         device_id=3,
         results_db_dir=str(tmp_path),
         state=state,
-        run_chain=replay_runs.default_run_chain(),
+        stage_chain=replay_stages.default_stage_chain(),
     )
 
     assert state.set_called == 1
