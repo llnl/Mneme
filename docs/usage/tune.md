@@ -202,7 +202,7 @@ def tune(executor: AsyncReplayExecutor, record_db: str, record_id: str) -> int:
         else:
             print(
                 f"[{i}] passes={config.passes} blockDim.x={config.block.x} "
-                f"FAILED error={val.error}"
+                f"FAILED error={val.failure_message}"
             )
 
     end = time.time()

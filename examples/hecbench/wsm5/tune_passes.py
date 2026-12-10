@@ -172,7 +172,7 @@ def tune(executor, record_db, record_id):
             )
         else:
             print(
-                f"\tExperiment {i+1} with options passes:{config.passes} specialize:{config.specialize} specialize_dims: {config.specialize_dims} launch_bounds: {config.specialize_dims} shows error {val.error}"
+                f"\tExperiment {i+1} with options passes:{config.passes} specialize:{config.specialize} specialize_dims: {config.specialize_dims} launch_bounds: {config.specialize_dims} shows error {val.failure_message}"
             )
         total_executed_experiments += 1
 

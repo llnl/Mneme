@@ -177,7 +177,7 @@ def tune(executor, record_db, record_id):
             )
         else:
             study.tell(ctrial, (1 << 64) - 1)
-            print(i, config.hash(), f"Experiment failed with {val.error}")
+            print(i, config.hash(), f"Experiment failed with {val.failure_message}")
 
     end = time.time()
     best = study.best_trial
