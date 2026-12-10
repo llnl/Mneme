@@ -3,8 +3,6 @@
 
 namespace mneme {
 
-// Each group copies one byte range. Multiple ranges share a block so tiny
-// ranges don't each consume an entire block on the device.
 static constexpr unsigned Lanes = 8;
 static constexpr unsigned Threads = 256;
 
