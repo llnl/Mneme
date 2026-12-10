@@ -1,0 +1,445 @@
+"""
+mneme.replay_stages
+
+The stages a replay experiment executes, and the chain that orders them.
+
+An experiment replays one recorded kernel under one
+:class:`~mneme.mneme_types.ExperimentConfiguration`. It executes a
+:class:`StageChain`: an ordered sequence of :class:`ReplayStage` objects, each
+of which builds the kernel (builds are shared between stages that ask for the
+same :class:`BuildVariant`), launches it, and returns its own typed
+:class:`~mneme.mneme_types.StageResult`.
+
+Adding a kind of stage means writing one :class:`ReplayStage` subclass and one
+registered :class:`~mneme.mneme_types.StageResult` subclass, then appending the
+stage to the chain.
+
+Public API
+----------
+VerificationStage, TimingStage:
+  The stages of the default chain.
+StageChain, default_stage_chain:
+  The configurable sequence of stages and the chain Mneme uses by default.
+"""
+
+from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, is_dataclass
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, Iterator, Optional, Tuple
+
+from mneme import tracing
+from mneme.device import DeviceFunction, DeviceModule
+from mneme.llvm.buffer import MemBufferRef
+from mneme.llvm.module import ModuleRef
+from mneme.mneme_logging import logger
+from mneme.mneme_types import (
+    BuildStats,
+    ExperimentConfiguration,
+    StageOutcome,
+    StageResult,
+    TimingResult,
+    VerificationResult,
+)
+from mneme.profile import GpuKernelTimer, init_profiler
+
+if TYPE_CHECKING:
+    from mneme.replay_executor import BaseExecutor
+
+
+@dataclass(frozen=True)
+class BuildVariant:
+    """
+    How a stage wants the kernel built.
+
+    Stages that ask for equal variants share one build within an experiment.
+    When removing auto-init leaves the IR unchanged, both variants share the
+    purged build.
+
+    Attributes
+    ----------
+    purge_autoinit : bool
+        Whether to remove the auto-initialization memsets Clang inserts before
+        running ``config.passes``.
+    """
+
+    purge_autoinit: bool
+
+
+@dataclass
+class PreparedIR:
+    """
+    A preprocessed clone of the recorded kernel's IR, ready to build.
+
+    Attributes
+    ----------
+    ir_module : ModuleRef
+        The preprocessed IR.
+    preprocess_ir_time : float
+        Time spent preprocessing it.
+    purge_time : float
+        Time spent removing auto-init from it, or 0 when it was not purged.
+    purge_changed : bool
+        Whether removing auto-init changed it.
+    """
+
+    ir_module: ModuleRef
+    preprocess_ir_time: float
+    purge_time: float = 0.0
+    purge_changed: bool = False
+
+
+@dataclass
+class BuildArtifact:
+    """A built kernel: the transformed IR, the device object, and build measurements."""
+
+    ir_module: ModuleRef
+    object: MemBufferRef
+    stats: BuildStats
+
+
+class LoadedKernel:
+    """A kernel loaded on the device, ready to replay against the recorded state."""
+
+    def __init__(
+        self,
+        name: str,
+        function: DeviceFunction,
+        config: ExperimentConfiguration,
+        prologue,
+        epilogue,
+    ):
+        self.name = name
+        self._function = function
+        self._config = config
+        self._prologue = prologue
+        self._epilogue = epilogue
+
+    def launch(self, launches: int) -> None:
+        """Restore the recorded prologue and launch the kernel, ``launches`` times."""
+        self._function.profile(
+            self._config.grid,
+            self._config.block,
+            self._prologue._state,
+            self._epilogue._state,
+            self._config.shared_mem,
+            launches,
+        )
+
+    @property
+    def reg_usage(self) -> int:
+        return self._function.reg_usage
+
+    @property
+    def const_mem(self) -> int:
+        return self._function.const_mem
+
+    @property
+    def local_mem(self) -> int:
+        return self._function.local_mem
+
+
+class ReplayExperiment:
+    """
+    One configuration of one recorded kernel, as seen by the stages of a chain.
+
+    It builds the kernel on request, sharing one build per :class:`BuildVariant`,
+    and loads builds onto the device.
+    """
+
+    def __init__(
+        self,
+        executor: "BaseExecutor",
+        config: ExperimentConfiguration,
+        root_ir: ModuleRef,
+    ):
+        self.executor = executor
+        self.config = config
+        self.root_ir = root_ir
+        self._artifacts: Dict[BuildVariant, BuildArtifact] = {}
+        self._purged: Optional[PreparedIR] = None
+        self.most_recent_artifact: Optional[BuildArtifact] = None
+
+    @property
+    def kernel_name(self) -> str:
+        return self.executor.kernel_descr.kernel_name
+
+    @property
+    def noop_verifies(self) -> bool:
+        return self.executor.noop_verifies
+
+    def build(self, variant: BuildVariant) -> BuildArtifact:
+        """Return the build for ``variant``, building it on first request."""
+        variant = self._variant_sharing_build(variant)
+        artifact = self._artifacts.get(variant)
+        if artifact is None:
+            artifact = self.executor.build(self.config, self._prepare(variant))
+            self._artifacts[variant] = artifact
+        self.most_recent_artifact = artifact
+        return artifact
+
+    def _variant_sharing_build(self, variant: BuildVariant) -> BuildVariant:
+        """The variant whose build ``variant`` uses: the purged one when purging changes nothing."""
+        if variant.purge_autoinit or self._purged_ir().purge_changed:
+            return variant
+        return BuildVariant(purge_autoinit=True)
+
+    def _prepare(self, variant: BuildVariant) -> PreparedIR:
+        if variant.purge_autoinit:
+            return self._purged_ir()
+        return self.executor.prepare_ir(self.config, self.root_ir, purge_autoinit=False)
+
+    def _purged_ir(self) -> PreparedIR:
+        """The preprocessed IR with auto-init removed, prepared on first request."""
+        if self._purged is None:
+            self._purged = self.executor.prepare_ir(
+                self.config, self.root_ir, purge_autoinit=True
+            )
+        return self._purged
+
+    @contextmanager
+    def load(self, artifact: BuildArtifact) -> Iterator[LoadedKernel]:
+        """Load ``artifact`` onto the device for the duration of the ``with`` block."""
+        with tracing.span("execution.run"):
+            with DeviceModule.from_MemBuffer(artifact.object) as module:
+                yield LoadedKernel(
+                    self.kernel_name,
+                    module.get_function(self.kernel_name),
+                    self.config,
+                    self.executor.prologue,
+                    self.executor.epilogue,
+                )
+
+    def replay_matches_recording(self) -> bool:
+        """Whether the device memory after the last launch matches the recorded epilogue."""
+        return self.executor.prologue == self.executor.epilogue
+
+
+class ReplayStage(ABC):
+    """
+    One stage of a replay experiment.
+
+    Subclasses are frozen dataclasses so that a chain pickles into worker
+    processes. ``kind`` names the stage and keys its result.
+    """
+
+    kind: ClassVar[str]
+
+    def prepare_process(self) -> None:
+        """Set up what this stage needs once per process, before the device is used."""
+
+    @abstractmethod
+    def execute(self, experiment: ReplayExperiment) -> StageResult:
+        """Build, launch, and measure the kernel; return this stage's result."""
+
+    def passed(self, result: StageResult) -> bool:
+        """Whether ``result`` counts as a pass; a short-circuiting chain stops at a stage that did not pass."""
+        return True
+
+    def config(self) -> Dict[str, Any]:
+        """
+        The settings of this stage, recorded with its outcome.
+
+        Defaults to the dataclass fields of the stage; a stage that is not a
+        dataclass must override it.
+        """
+        if not is_dataclass(self):
+            raise TypeError(
+                f"{type(self).__name__} is not a dataclass; override "
+                "ReplayStage.config to report its settings"
+            )
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class VerificationStage(ReplayStage):
+    """
+    Launch the kernel once and compare the device memory with the recording.
+
+    Attributes
+    ----------
+    record_build_stats : bool
+        Whether the result reports the measurements of the verification build.
+    """
+
+    kind: ClassVar[str] = VerificationResult.kind
+
+    record_build_stats: bool = False
+
+    def execute(self, experiment: ReplayExperiment) -> VerificationResult:
+        artifact = experiment.build(BuildVariant(purge_autoinit=False))
+        with experiment.load(artifact) as kernel:
+            kernel.launch(1)
+            with tracing.span("verify.compare") as event:
+                verified = experiment.replay_matches_recording()
+                event.annotate(
+                    verified=verified, noop_verifies=experiment.noop_verifies
+                )
+        return VerificationResult(
+            build=artifact.stats if self.record_build_stats else None,
+            verified=verified,
+            noop_verifies=experiment.noop_verifies,
+        )
+
+    def passed(self, result: VerificationResult) -> bool:
+        return result.verified
+
+
+@dataclass(frozen=True)
+class TimingStage(ReplayStage):
+    """
+    Time ``warmup + iterations`` launches of the kernel and read its resource usage.
+
+    The kernel is built with Clang's auto-init memsets removed. Every launch is
+    timed, warmup launches included.
+
+    Attributes
+    ----------
+    iterations : int
+        Number of measured launches.
+    warmup : int
+        Number of launches before the measured ones.
+    """
+
+    kind: ClassVar[str] = TimingResult.kind
+
+    iterations: int = 3
+    warmup: int = 2
+
+    def prepare_process(self) -> None:
+        init_profiler()
+
+    def execute(self, experiment: ReplayExperiment) -> TimingResult:
+        artifact = experiment.build(BuildVariant(purge_autoinit=True))
+        launches = self.iterations + self.warmup
+        with experiment.load(artifact) as kernel:
+            with GpuKernelTimer(kernel.name, launches) as timer:
+                kernel.launch(launches)
+            return TimingResult(
+                build=artifact.stats,
+                exec_time=timer.measurements,
+                reg_usage=kernel.reg_usage,
+                const_mem_usage=kernel.const_mem,
+                local_mem_usage=kernel.local_mem,
+            )
+
+
+@dataclass
+class ChainOutcome:
+    """
+    What executing a stage chain produced.
+
+    Attributes
+    ----------
+    stages : dict of str to StageOutcome
+        The outcome of every stage of the chain, by kind, in chain order.
+    errors : dict of str to Exception
+        The exception each failed stage raised, by kind.
+    last_artifact : BuildArtifact or None
+        The build used by the last stage that built the kernel, or ``None``
+        when no stage did.
+    chain : dict
+        The settings of the chain itself (see :meth:`StageChain.config`).
+    """
+
+    stages: Dict[str, StageOutcome]
+    last_artifact: Optional[BuildArtifact]
+    chain: Dict[str, Any]
+    errors: Dict[str, Exception] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class StageChain:
+    """
+    The ordered stages every experiment executes.
+
+    Stages execute in order, each inside a trace span named
+    ``execution.<kind>``. A stage that raises an exception stops the chain,
+    and so, when ``short_circuit`` is set, does a stage whose result did not
+    pass (see :meth:`ReplayStage.passed`); the stages after it are cancelled.
+    An exception is logged and recorded as the stage's error, so it fails the
+    experiment without ending the process that executes the chain.
+
+    Attributes
+    ----------
+    stages : tuple of ReplayStage
+        The stages, at most one per kind.
+    short_circuit : bool
+        Whether a stage whose result did not pass cancels the stages after it.
+    """
+
+    stages: Tuple[ReplayStage, ...]
+    short_circuit: bool = False
+
+    def __post_init__(self):
+        object.__setattr__(self, "stages", tuple(self.stages))
+        if not self.stages:
+            raise ValueError("A stage chain needs at least one stage")
+        kinds = [stage.kind for stage in self.stages]
+        duplicates = sorted({kind for kind in kinds if kinds.count(kind) > 1})
+        if duplicates:
+            raise ValueError(
+                f"A stage chain holds at most one stage per kind; repeated: "
+                f"{', '.join(duplicates)}"
+            )
+
+    def prepare_process(self) -> None:
+        for stage in self.stages:
+            stage.prepare_process()
+
+    def config(self) -> Dict[str, Any]:
+        """The settings of the chain itself, recorded with each experiment result."""
+        return {"short_circuit": self.short_circuit}
+
+    def execute(self, experiment: ReplayExperiment) -> ChainOutcome:
+        outcomes: Dict[str, StageOutcome] = {}
+        errors: Dict[str, Exception] = {}
+        stopped = False
+        for position, stage in enumerate(self.stages):
+            if stopped:
+                outcomes[stage.kind] = StageOutcome.cancelled(
+                    stage.kind, stage.config()
+                )
+                continue
+            try:
+                with tracing.span(f"execution.{stage.kind}", stage.config):
+                    result = stage.execute(experiment)
+            except Exception as error:
+                logger.error(
+                    f"The {stage.kind} stage of record "
+                    f"{experiment.executor.record_id} under config "
+                    f"{experiment.config} failed: {error!r}"
+                )
+                logger.debug("Traceback of the failed stage:", exc_info=True)
+                errors[stage.kind] = error
+                outcomes[stage.kind] = StageOutcome.failed(
+                    stage.kind, str(error) or type(error).__name__, stage.config()
+                )
+                stopped = True
+                continue
+            outcomes[stage.kind] = StageOutcome.completed(result, stage.config())
+            if self.short_circuit and not stage.passed(result):
+                stopped = True
+                cancelled = [later.kind for later in self.stages[position + 1 :]]
+                if cancelled:
+                    logger.warning(
+                        f"The {stage.kind} stage of record "
+                        f"{experiment.executor.record_id} under config "
+                        f"{experiment.config} did not pass. "
+                        f"Cancelling: {', '.join(cancelled)}."
+                    )
+        return ChainOutcome(
+            outcomes, experiment.most_recent_artifact, self.config(), errors
+        )
+
+
+def default_stage_chain(
+    iterations: int = 3, warmup: int = 2, short_circuit: bool = False
+) -> StageChain:
+    """The chain Mneme executes by default: verification, then timing."""
+    return StageChain(
+        (
+            VerificationStage(),
+            TimingStage(iterations=iterations, warmup=warmup),
+        ),
+        short_circuit=short_circuit,
+    )

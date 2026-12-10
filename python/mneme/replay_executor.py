@@ -14,13 +14,11 @@ At a high level, an "experiment" in Mneme is:
   3) Link recorded LLVM IR modules into a single IR module suitable for replay.
   4) Apply optional IR specializations (arguments, launch dims, launch bounds).
   5) Run an optimization pipeline and generate a device object.
-  6) Load the object onto the GPU, run the kernel, and optionally profile.
-  7) Verify correctness by comparing epilogue vs prologue expectations.
+  6) Execute a chain of stages (see :mod:`mneme.replay_stages`): by default a
+     verification stage that compares the device memory with the recorded
+     epilogue, then a timing stage that collects timing/resource metrics.
 
-The pipeline is intentionally organized so that:
-  * verification can be done with minimal instrumentation,
-  * tracked runs collect timing/resource metrics, and
-  * worker processes can amortize initialization costs by reusing a single executor.
+Worker processes amortize initialization costs by reusing a single executor.
 
 Public API
 ----------
@@ -32,30 +30,30 @@ TuneWorker:
 """
 
 import os
+import time
 from datetime import datetime, timezone
 from multiprocessing import Event, Queue
 from pathlib import Path
-from time import perf_counter
 from typing import Optional, Sequence, Tuple
 
 from mneme import tracing
-from mneme.device import (
-    DeviceFunction,
-    DeviceModule,
-    get_device_arch,
-    get_device_count,
-    set_device,
-)
+from mneme.device import get_device_arch, get_device_count, set_device
 from mneme.llvm._lib_path_config import MNEME_PASS_PLUGIN_LIB
 from mneme.llvm.buffer import MemBufferRef
 from mneme.llvm.module import ModuleRef, parse_assembly, parse_bitcode
-from mneme.mneme_logging import logger
-from mneme.mneme_types import ExperimentConfiguration, ExperimentResult
+from mneme.mneme_logging import configure_replay_logging, logger
+from mneme.mneme_types import BuildStats, ExperimentConfiguration, ExperimentResult
 from mneme.pass_plugins import resolve_pass_plugins
-from mneme.profile import init_profiler
 from mneme.proteus import jit
-from mneme.recorded_execution import RecordedExecution, MemStateRef
-from mneme.utils import cond_gpu_time, cond_time
+from mneme.recorded_execution import RecordedExecution
+from mneme.replay_stages import (
+    BuildArtifact,
+    ChainOutcome,
+    PreparedIR,
+    ReplayExperiment,
+    StageChain,
+    default_stage_chain,
+)
 
 
 def noop_verifies_warning(record_id: str) -> str:
@@ -77,7 +75,7 @@ class BaseExecutor:
       * one kernel instance inside that database (record_id), inferred when the
         database contains exactly one instance,
       * one GPU device (device_id),
-      * and an iteration count for measured runs.
+      * and the stage chain every experiment executes (stage_chain).
 
     Responsibilities
     ---------------
@@ -91,8 +89,9 @@ class BaseExecutor:
         - _preprocess_ir(): apply specialization transforms and compute a variant hash
         - _optimize(): run pass pipeline / O-level selection
         - _codegen(): lower to a device object (MemBufferRef)
-        - _run(): load object, resolve kernel, execute and optionally profile
-        - _execute(): orchestrate verification + cleanup + tracked run
+        - prepare_ir(): preprocess a clone of the IR and optionally purge auto-init
+        - build(): optimize and lower prepared IR, measuring each step
+        - execute(): execute the stage chain on one configuration
 
     Lifecycle
     ---------
@@ -110,7 +109,7 @@ class BaseExecutor:
     ------------------
     * A BaseExecutor instance is intended to be used within a single process.
       (Workers should construct one executor per worker process.)
-    * open() must be called before any execution; _execute() assumes prologue and
+    * open() must be called before any execution; execute() assumes prologue and
       epilogue states are loaded.
     * link_ir() returns a linked IR module representing the recorded kernel; callers
       should clone before mutation if reusing across experiments.
@@ -121,12 +120,19 @@ class BaseExecutor:
         self,
         record_db: str = "",
         record_id: Optional[str] = None,
-        iterations: int = 3,
+        stage_chain: Optional[StageChain] = None,
         device_id: int = 0,
-        warmup: int = 2,
-        short_circuit: bool = False,
         pass_plugins: Sequence[str] = (),
     ):
+        """
+        Parameters
+        ----------
+        stage_chain : StageChain, optional
+            Stages every experiment executes; ``default_stage_chain()`` when omitted.
+            The chain prepares the process before any device call.
+        """
+        self.stage_chain = stage_chain if stage_chain is not None else default_stage_chain()
+        self.stage_chain.prepare_process()
         self.record_db = record_db
         self.device_id = device_id
         with tracing.span(
@@ -151,9 +157,6 @@ class BaseExecutor:
         self._epilogue = None
         self._prologue = None
         self.noop_verifies = False
-        self._iterations = iterations
-        self._warmup = warmup
-        self._short_circuit = short_circuit
         self.num_devices = get_device_count()
         set_device(device_id)
         logger.debug(
@@ -246,10 +249,8 @@ class BaseExecutor:
         return new_ir
 
     @tracing.traced("ir.preprocess")
-    @cond_time("preprocess_ir_time")
     def _preprocess_ir(
         self,
-        result: ExperimentResult,
         config: ExperimentConfiguration,
         llvm_ir: ModuleRef,
     ) -> Tuple[str, ModuleRef]:
@@ -284,9 +285,6 @@ class BaseExecutor:
 
         Parameters
         ----------
-        result : ExperimentResult
-            The experiment result object that may be updated during preprocessing.
-            (Currently unused directly, but modified by the decorator (``cond_time``)).
         config : ExperimentConfiguration
             Configuration controlling which IR specializations are applied.
         llvm_ir : ModuleRef
@@ -338,10 +336,8 @@ class BaseExecutor:
         return code_hash, llvm_ir
 
     @tracing.traced("ir.optimize")
-    @cond_time("opt_time")
     def _optimize(
         self,
-        result: ExperimentResult,
         config: ExperimentConfiguration,
         ir_module: ModuleRef,
     ):
@@ -356,9 +352,6 @@ class BaseExecutor:
 
         Parameters
         ----------
-        result : ExperimentResult
-            The experiment result object. Although not modified directly in this
-            method, it is modified by the decorator (``cond_time``).
         config : ExperimentConfiguration
             Configuration controlling the optimization pipeline. Relevant fields
             include:
@@ -379,10 +372,8 @@ class BaseExecutor:
         jit.optimize(ir_module, self.device_arch, config.passes, config.codegen_opt)
 
     @tracing.traced("ir.codegen")
-    @cond_time("codegen_time")
     def _codegen(
         self,
-        result: ExperimentResult,
         config: ExperimentConfiguration,
         ir_module: ModuleRef,
     ) -> MemBufferRef:
@@ -397,9 +388,6 @@ class BaseExecutor:
 
         Parameters
         ----------
-        result : ExperimentResult
-            Experiment result object. Not modified directly by this method, but
-            modified from the decorator (``cond_time``).
         config : ExperimentConfiguration
             Experiment configuration specifying code-generation parameters:
             * ``codegen_opt`` – Optimization level for the code-generation backend.
@@ -427,232 +415,119 @@ class BaseExecutor:
             ir_module, self.device_arch, config.codegen_opt
         )
 
-    @cond_gpu_time("exec_time")
-    def _run_kernel(
+    def prepare_ir(
         self,
-        result: ExperimentResult,
         config: ExperimentConfiguration,
-        kernel_name: str,
-        device_func: DeviceFunction,
-        iterations: int,
-    ) -> None:
+        root_ir: ModuleRef,
+        purge_autoinit: bool,
+    ) -> PreparedIR:
         """
-        Execute the kernel on the device using the provided launch configuration.
+        Clone ``root_ir`` and preprocess the clone for ``config``.
 
-        This method invokes the device-level profiling interface to run the kernel
-        for the specified number of iterations. Launch parameters (grid, block, and
-        shared memory), as well as the recorded prologue and epilogue states, are
-        passed directly to the device runtime. Profiling results—such as execution
-        times—are captured internally by the device function object and propagated
-        into the associated :class:`ExperimentResult`.
+        Preprocessing applies specialization, dimension-dependent transformations,
+        and optional launch-bound insertion. With ``purge_autoinit``, the clone
+        then has the auto-initialization memsets Clang inserts removed.
 
         Parameters
         ----------
-        result : ExperimentResult
-            The result object that accumulates execution metrics. Although this
-            method does not write to it directly, profiling performed by the device
-            backend updates fields that will later be reflected in the result through
-            the ``cond_gpu_time`` decorator.
         config : ExperimentConfiguration
-            Experiment configuration specifying launch parameters, shared-memory
-            requirements, and specialization settings.
-        kernel_name: str
-            The name of the kernel to be executed. The parameter is not directly used by the function,
-            but it is actually used by the ``decorator``.
-        device_func : DeviceFunction
-            The device-side kernel entry point obtained from the compiled module.
-            Must support the ``profile`` interface for execution and timing.
-        iterations : int
-            Number of times the kernel should be executed. Typically more than one
-            iteration is used for performance characterization and variance analysis.
+            Configuration controlling specialization.
+        root_ir : ModuleRef
+            IR of the recorded kernel. It is cloned and not modified.
+        purge_autoinit : bool
+            Whether to remove Clang's annotated auto-init memsets after
+            preprocessing.
 
-        Notes
-        -----
-        * Actual execution and profiling of the kernel is handled by
-          ``device_func.profile``.
-        * Both prologue and epilogue states are forwarded to the device runtime so
-          that Mneme’s record–replay mechanism can validate kernel behavior and
-          collect replay-specific metrics.
-        * Errors raised by the device runtime will propagate upward to the caller.
-
+        Returns
+        -------
+        PreparedIR
+            The preprocessed clone, its preprocessing and purge times, and
+            whether the purge changed it.
         """
-        device_func.profile(
-            config.grid,
-            config.block,
-            self._prologue._state,
-            self._epilogue._state,
-            config.shared_mem,
-            iterations,
-        )
+        with tracing.span("ir.clone"):
+            ir_module = root_ir.clone()
+
+        start = time.perf_counter()
+        self._preprocess_ir(config, ir_module)
+        preprocess_ir_time = time.perf_counter() - start
+        if not purge_autoinit:
+            return PreparedIR(ir_module, preprocess_ir_time)
+
+        with tracing.span("ir.purge_autoinit") as event:
+            start = time.perf_counter()
+            changed = ir_module.purge_auto_init()
+            purge_time = time.perf_counter() - start
+            event.annotate(changed=changed)
+        return PreparedIR(ir_module, preprocess_ir_time, purge_time, changed)
 
     @tracing.traced("ir.build")
-    def _build(
+    def build(
         self,
-        result: ExperimentResult,
         config: ExperimentConfiguration,
-        ir_module: ModuleRef,
-        track: bool,
-    ) -> MemBufferRef:
+        prepared: PreparedIR,
+    ) -> BuildArtifact:
         """
-        Build the executable device kernel from a preprocessed IR module.
-
-        Run the configured optimization pipeline in place, then lower the
-        optimized IR to a device object. When tracking is enabled, record the
-        optimization and code generation times and the object size in bytes.
+        Optimize ``prepared.ir_module`` in place and lower it to a device object.
 
         Parameters
         ----------
-        result : ExperimentResult
-            Result object to receive ``opt_time``, ``codegen_time``, and
-            ``obj_size`` when tracking is enabled.
         config : ExperimentConfiguration
             Configuration controlling the optimization pipeline and code
             generation level.
-        ir_module : ModuleRef
-            Preprocessed IR module to optimize and compile.
-        track : bool
-            Whether to record build metrics in ``result``.
+        prepared : PreparedIR
+            Preprocessed IR from :meth:`prepare_ir`.
 
         Returns
         -------
-        MemBufferRef
-            Memory buffer containing the compiled device object.
+        BuildArtifact
+            The transformed IR, the device object, and the build measurements.
+            ``opt_time`` includes the auto-init purge.
         """
-        self._optimize(result, config, ir_module, profile=track)
-        mem_buffer = self._codegen(result, config, ir_module, profile=track)
-        if track:
-            result.obj_size = mem_buffer.get_size()
-        return mem_buffer
+        ir_module = prepared.ir_module
+        start = time.perf_counter()
+        self._optimize(config, ir_module)
+        optimized = time.perf_counter()
+        mem_buffer = self._codegen(config, ir_module)
+        generated = time.perf_counter()
 
-    @tracing.traced("execution.run")
-    def _run(
-        self,
-        result: ExperimentResult,
-        config: ExperimentConfiguration,
-        mem_buffer: MemBufferRef,
-        prologue: MemStateRef,
-        epilogue: MemStateRef,
-        verify: bool,
-        track: bool,
-        iterations: int,
-    ):
-        """
-        Execute a compiled kernel on the device and optionally collect resource-usage
-        metadata.
-
-        This method loads the device module from the provided memory buffer, extracts
-        the kernel function, and executes it for the requested number of iterations.
-        When ``track`` is enabled, the kernel launch is profiled and register usage,
-        local memory usage, and constant memory usage are recorded into the provided
-        :class:`ExperimentResult` object.
-
-        Parameters
-        ----------
-        result : ExperimentResult
-            Result object that will be populated with execution metrics and resource
-            usage information.
-        config : ExperimentConfiguration
-            The configuration controlling launch parameters such as grid, block,
-            specialization settings, and shared-memory use.
-        mem_buffer : MemBufferRef
-            Memory buffer containing the device-side compiled module from which the
-            kernel function is loaded.
-        track : bool
-            If ``True``, profiling and resource-usage tracking are enabled for the
-            kernel execution. This populates register usage, constant memory usage,
-            and local memory usage in the experiment result.
-        iterations : int
-            Number of times the kernel should be executed. Typically more than one
-            run is used when statistical accuracy is required.
-
-        Notes
-        -----
-        * The device module is managed via a context manager to ensure allocation and
-          cleanup follow the device runtime’s requirements.
-        * Resource usage fields are only updated when ``track=True``.
-        * Actual execution is delegated to :meth:`_run_kernel`.
-
-        ------
-        """
-        with DeviceModule.from_MemBuffer(mem_buffer) as DeviceObj:
-            device_func = DeviceObj.get_function(self.kernel_descr.kernel_name)
-            self._run_kernel(
-                result,
-                config,
-                self.kernel_descr.kernel_name,
-                device_func,
-                iterations,
-                profile=track,
-            )
-            if verify:
-                with tracing.span("verify.compare") as event:
-                    result.verified = prologue == epilogue
-                    result.noop_verifies = self.noop_verifies
-
-                    event.annotate(
-                        verified=result.verified, noop_verifies=result.noop_verifies
-                    )
-
-            if track:
-                result.reg_usage = device_func.reg_usage
-                result.const_mem_usage = device_func.const_mem
-                result.local_mem_usage = device_func.local_mem
+        stats = BuildStats(
+            preprocess_ir_time=prepared.preprocess_ir_time,
+            opt_time=prepared.purge_time + optimized - start,
+            codegen_time=generated - optimized,
+            obj_size=mem_buffer.get_size(),
+        )
+        return BuildArtifact(ir_module, mem_buffer, stats)
 
     @tracing.traced(
         "experiment",
-        attributes=lambda self, result, config, ir_module: {
+        attributes=lambda self, config, root_ir: {
             "record_id": self.record_id,
             "config_hash": config.hash(),
             "configuration": config.to_dict(),
-            "warmup": self._warmup,
-            "iterations": self._iterations,
         },
         flush_after=True,
     )
-    def _execute(
+    def execute(
         self,
-        result: ExperimentResult,
         config: ExperimentConfiguration,
-        ir_module: ModuleRef,
-    ) -> ModuleRef:
+        root_ir: ModuleRef,
+    ) -> ChainOutcome:
         """
-        Execute a single Mneme experiment with the given configuration and IR.
-
-        1. **IR preparation**
-           Clone and preprocess the input IR, recording the preprocessing time.
-           Remove Clang's annotated auto-init memsets from this copy. If the
-           purge changes the IR, preprocess a fresh clone for verification so
-           that it retains those memsets.
-
-        2. **Verification**
-           Build and run the verification kernel once, then compare its device
-           memory state with the recorded epilogue. If the purge left the IR
-           unchanged, this build collects metrics and provides the device object
-           for both verification and timing. When verification fails with short
-           circuiting enabled, skip the timed execution.
-
-        3. **Timed execution**
-           Build the purged IR with tracking enabled if verification used a
-           separate module. Run the device object for the configured iteration
-           count plus warmup iterations, collect timing and resource usage, and
-           set ``result.executed`` to ``True``.
+        Execute the stage chain on one configuration of the recorded kernel.
 
         Parameters
         ----------
-        result : ExperimentResult
-            Result object updated in place with verification status and the
-            metrics collected during the experiment.
         config : ExperimentConfiguration
-            Configuration controlling launch parameters, specialization,
-            optimization, and code generation.
-        ir_module : ModuleRef
-            Input LLVM IR module. All transformations operate on clones of it.
+            The experiment configuration controlling launch parameters, specialization,
+            and code generation settings.
+        root_ir : ModuleRef
+            IR of the recorded kernel. Every build uses a clone; it is not modified.
 
         Returns
         -------
-        ModuleRef
-            The transformed IR used to build the timed device object, or the
-            verification IR if timed execution was skipped.
+        ChainOutcome
+            The outcome of every stage and the build the last building stage
+            used.
 
         Raises
         ------
@@ -662,50 +537,7 @@ class BaseExecutor:
         if self._prologue._state is None or self._epilogue._state is None:
             raise RuntimeError("States should never be none when executing a kernel")
 
-        with tracing.span("ir.clone"):
-            timing_mod = ir_module.clone()
-        self._preprocess_ir(result, config, timing_mod, profile=True)
-        with tracing.span("ir.purge_autoinit") as event:
-            purge_start = perf_counter()
-            changed = timing_mod.purge_auto_init()
-            purge_time = perf_counter() - purge_start
-            event.annotate(changed=changed)
-
-        with tracing.span("execution.verification"):
-            # Only reconstruct the initialized module when the purge removed code.
-            ver_mod = timing_mod
-            if changed:
-                with tracing.span("ir.clone"):
-                    ver_mod = ir_module.clone()
-                self._preprocess_ir(result, config, ver_mod, profile=False)
-
-            mem_buffer = self._build(result, config, ver_mod, track=not changed)
-            if not changed:
-                result.opt_time += purge_time
-            self._run(
-                result, config, mem_buffer, self.prologue, self.epilogue,
-                True, False, 1,
-            )
-
-        if self._short_circuit and not result.verified:
-            logger.warning(
-                f"Verification failed for record {self.record_id} under config {config}. "
-                "Skipping tracked execution."
-            )
-            return ver_mod
-
-        with tracing.span("execution.tracked"):
-            if changed:
-                mem_buffer = self._build(result, config, timing_mod, track=True)
-                result.opt_time += purge_time
-            self._run(
-                result, config, mem_buffer, self.prologue, self.epilogue,
-                False, True, self._iterations + self._warmup,
-            )
-
-        result.executed = True
-
-        return timing_mod
+        return self.stage_chain.execute(ReplayExperiment(self, config, root_ir))
 
 
 class TuneWorker(BaseExecutor):
@@ -718,7 +550,7 @@ class TuneWorker(BaseExecutor):
     kernel under a given :class:`ExperimentConfiguration`.
 
     A worker process typically:
-      1) Initializes profiling and selects a GPU device.
+      1) Prepares the process for its stage chain and selects a GPU device.
       2) Loads the recorded execution (record DB + record ID).
       3) Links the recorded LLVM IR into a single module (``link_ir``).
       4) Enters a message-processing loop (see :meth:`run`) to evaluate configurations.
@@ -727,81 +559,57 @@ class TuneWorker(BaseExecutor):
     -----
     * The public entry point for the worker process is :meth:`run`, which is designed
       to be used as a multiprocessing target.
-    * Per-request execution is handled by :meth:`process_payload`, which builds,
-      verifies, and runs the kernel according to the provided configuration.
+    * Per-request execution is handled by :meth:`process_payload`, which executes
+      the stage chain under the provided configuration.
+    * The worker process should construct a single TuneWorker and reuse it for
+      multiple requests to amortize startup overhead.
+    * After a stage fails with an error that may have left the device unusable,
+      the worker sends its result and exits; its handle starts a fresh one.
+
+    Attributes
+    ----------
+    needs_fresh_process : bool
+        Whether the last request had a stage fail with an error other than one
+        known to be raised on the host before touching the device.
     """
 
-    def __init__(self, *args, **kwargs):
-        """
-        Construct a TuneWorker and initialize worker-local profiling.
+    _HOST_SIDE_ERRORS = (jit.InvalidPassPipelineError,)
 
-        This constructor initializes the Mneme profiler (for timing breakdowns) and
-        then delegates initialization to :class:`BaseExecutor`. The base class sets
-        device affinity, loads the recorded execution, and prepares prologue/epilogue
-        descriptors.
-
-        Notes
-        -----
-        * The worker process should typically construct a single TuneWorker instance
-          and reuse it for multiple requests to amortize startup overhead.
-        * ``init_profiler()`` is required to be executed once by every OS process executing it
-            multiple times results to undefined behavior.
-        """
-        init_profiler()
-        super().__init__(*args, **kwargs)
+    needs_fresh_process = False
 
     def process_payload(
         self, ir_module, config: ExperimentConfiguration
-    ) -> Tuple[ExperimentResult, ModuleRef]:
+    ) -> ExperimentResult:
         """
-        Execute one tuning request: build, verify, and run the kernel under ``config``.
-
-        This method is the unit of work performed by a worker in response to a tuning
-        request. It executes the full Mneme record–replay pipeline using the provided
-        IR module and configuration:
-
-          1) Records the experiment start timestamp.
-          2) Invokes the base executor pipeline (see :meth:`BaseExecutor._execute`),
-             which performs verification, IR sanitization, compilation, and timed execution.
-          3) Records the experiment end timestamp and annotates the result with the GPU id.
-          4) Returns both the populated :class:`ExperimentResult` and the transformed IR.
+        Execute one tuning request: execute the chain on the kernel under ``config``.
 
         Parameters
         ----------
         ir_module : ModuleRef
-            Root IR module (or clone) used as input for this experiment. The module
-            is cloned internally and transformed as part of the execution pipeline.
+            Root IR module (or clone) used as input for this experiment. Every
+            build clones it.
         config : ExperimentConfiguration
             Configuration describing launch parameters, specialization options, and
             code-generation controls for this experiment.
 
         Returns
         -------
-        (ExperimentResult, ModuleRef)
-            A tuple containing:
-
-            * **ExperimentResult** – result object populated with timing, verification
-              status, and device resource usage.
-            * **ModuleRef** – the transformed IR module after preprocessing and
-              auto-initialization removal.
-
-        Notes
-        -----
-        * This method is expected to be called repeatedly within the worker loop;
-          callers should pass a cloned IR module to avoid cross-experiment mutation.
-        * Timestamps are recorded in ISO 8601 format using UTC time.
+        ExperimentResult
+            The outcome of every stage, with start and end timestamps (ISO 8601,
+            UTC) and the GPU id. A stage that raises, e.g. on an invalid pass
+            pipeline, is reported as failed instead of raising.
         """
-        result = ExperimentResult()
-        result.start_time = datetime.now(timezone.utc).isoformat()
-        try:
-            generated_ir = super()._execute(result, config, ir_module)
-        except jit.InvalidPassPipelineError as error:
-            result.failed = True
-            result.error = str(error)
-            generated_ir = ir_module
+        start_time = datetime.now(timezone.utc).isoformat()
+        outcome = self.execute(config, ir_module)
+        self.needs_fresh_process = any(
+            not isinstance(error, self._HOST_SIDE_ERRORS)
+            for error in outcome.errors.values()
+        )
+        result = ExperimentResult(outcome.stages.values(), chain=outcome.chain)
+        result.start_time = start_time
         result.end_time = datetime.now(timezone.utc).isoformat()
         result.gpu_id = self.device_id
-        return result, generated_ir
+        return result
 
     @staticmethod
     @tracing.traced("worker", flush_after=True)
@@ -811,11 +619,9 @@ class TuneWorker(BaseExecutor):
         record_db: str,
         record_id: str,
         device_id: int,
-        iterations: int,
         results_db_dir: str,
         state: Event,
-        warmup: int = 2,
-        short_circuit: bool = False,
+        stage_chain: StageChain,
         pass_plugins: Sequence[str] = (),
     ):
         """
@@ -855,14 +661,8 @@ class TuneWorker(BaseExecutor):
             Identifier of the recorded kernel instance inside ``record_db``.
         device_id : int
             GPU device index to which this worker process is pinned.
-        iterations : int
-            Number of kernel iterations to execute during the tracked run (the full
-            execution may include additional runs for verification/warmup depending
-            on the executor pipeline).
-        warmup : int
-            Number of warmup iterations to execute before measured iterations.
-        short_circuit : bool
-            Whether to skip timing runs when verification fails.
+        stage_chain : StageChain
+            Stages every experiment executes.
         pass_plugins : Sequence[str]
             Pass plugin libraries the worker loads into the JIT.
         results_db_dir : str
@@ -888,13 +688,12 @@ class TuneWorker(BaseExecutor):
         )
         os.dup2(fd_out, 1)  # 1 = stdout
         os.dup2(fd_out, 2)  # 2 = stderr
+        configure_replay_logging(None)
         worker = TuneWorker(
             record_db=record_db,
             record_id=record_id,
             device_id=device_id,
-            iterations=iterations,
-            warmup=warmup,
-            short_circuit=short_circuit,
+            stage_chain=stage_chain,
             pass_plugins=pass_plugins,
         )
         # Open GPU memory, setup prologue epilogue and create a single
@@ -933,10 +732,9 @@ class TuneWorker(BaseExecutor):
                         with tracing.span("ir.clone"):
                             request_ir = root_ir.clone()
 
-                        exp, ir = worker.process_payload(
+                        exp = worker.process_payload(
                             request_ir, ExperimentConfiguration.from_dict(msg["data"])
                         )
-                    # final = resdb.save_ir(ir, exp.hash())
                     logger.debug(
                         f"Worker {worker.device_id} finalized processing request {msg['exp_id']}"
                     )
@@ -949,6 +747,13 @@ class TuneWorker(BaseExecutor):
                             "llvm_ir": "",
                         }
                     )
+                    if worker.needs_fresh_process:
+                        logger.error(
+                            f"Worker {worker.device_id} exits after a failed stage "
+                            "that may have left the device unusable; a fresh "
+                            "worker replaces it"
+                        )
+                        break
                 else:
                     logger.warning(f"Received unknown message {msg}")
 

@@ -93,7 +93,7 @@ def add_tune_args(parser: argparse.ArgumentParser) -> None:
         "--short-circuit",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Controls individual Mneme replays. Don't run any timing runs for a candidate if verification fails. Default: disabled.",
+        help="Controls individual Mneme replays. Cancel the timing stage of a candidate whose verification fails. Default: disabled.",
     )
     replay.add_argument(
         "--workers",

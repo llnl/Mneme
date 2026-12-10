@@ -98,7 +98,7 @@ def test_tuning_session_writes_core_artifacts(monkeypatch, tmp_path):
     assert TuningSession(opts).run() == 0
 
     baseline = json.loads((tmp_path / "baseline.json").read_text())
-    assert baseline["result"]["verified"] is True
+    assert baseline["result"]["stages"]["verification"]["verified"] is True
     assert baseline["result"]["metric"] == 100
 
     trials = [

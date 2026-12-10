@@ -221,7 +221,7 @@ def tune(executor, record_db, record_id, num_trials):
             )
         else:
             study.tell(ctrial, (1 << 64) - 1)
-            print(i, config.hash(), f"Experiment failed with {val.error}")
+            print(i, config.hash(), f"Experiment failed with {val.failure_message}")
 
     best = study.best_trial
     print(json.dumps(best.user_attrs.get("mneme.config"), indent=2))

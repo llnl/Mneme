@@ -4,8 +4,14 @@ import threading
 
 import pytest
 
-from mneme.mneme_types import ExperimentConfiguration, ExperimentResult
+from mneme.mneme_types import (
+    ExperimentConfiguration,
+    ExperimentResult,
+    StageOutcome,
+    VerificationResult,
+)
 from mneme.futures import EvalFuture
+from mneme.replay_stages import StageChain, TimingStage, VerificationStage, default_stage_chain
 from mneme.async_executor import (
     pop,
     TuneWorkerHandle,
@@ -131,8 +137,8 @@ def handle(monkeypatch):
         record_db="db",
         record_id="rid",
         device_id=0,
-        iterations=3,
         results_db_dir="/tmp",
+        stage_chain=default_stage_chain(iterations=3),
     )
     return h
 
@@ -141,15 +147,18 @@ def test_process_result_sets_future(handle):
     future = EvalFuture(7, ExperimentConfiguration())
     handle.current = future
 
+    sent = ExperimentResult([VerificationResult(verified=False)], executed=False)
     msg = {
         "exp_id": 7,
-        "data": ExperimentResult(executed=True).to_dict(),
+        "data": sent.to_dict(),
     }
 
     handle._process_result(msg)
 
     assert future.done()
-    assert future.result().executed is True
+    assert future.result() == sent
+    assert future.result().verification is not None
+    assert future.result().timing is None
     assert handle.current is None
 
 
@@ -250,25 +259,48 @@ def test_worker_crash_marks_future_failed(handle):
     assert "Worker crashed" in out.error
 
 
-def test_worker_crash_branch_marks_future_failed_and_respawns(handle):
+@pytest.mark.parametrize(
+    "exitcode, sent_result",
+    [(42, False), (0, True), (0, False)],
+    ids=["crashed", "exited-after-result", "exited-before-reading"],
+)
+def test_dead_worker_branch_resolves_future_and_respawns(handle, exitcode, sent_result):
     future = EvalFuture(1, ExperimentConfiguration())
     handle.current = future
     handle._state.set()
     handle._process._alive = False
-    handle._process.exitcode = 42
+    handle._process.exitcode = exitcode
+    handle._ipc_read_q = queue.Queue()
+    sent = ExperimentResult(
+        [
+            StageOutcome.failed("verification", "hipErrorIllegalAddress"),
+            StageOutcome.cancelled("timing"),
+        ]
+    )
+    if sent_result:
+        handle._ipc_read_q.put({"exp_id": 1, "data": sent.to_dict()})
+    respawns = []
 
     def stop_after_respawn():
+        respawns.append(True)
         handle.global_q.shutdown()
 
     handle._spawn_process = stop_after_respawn
 
     handle._shadow_process_loop()
 
-    out = future.result(timeout=0.01)
-    assert out.failed is True
-    assert out.executed is False
-    assert "Worker crashed" in out.error
     assert handle.current is None
+    if exitcode == 0 and not sent_result:
+        assert not future.done()
+        assert handle.global_q.drain() == [future]
+    elif sent_result:
+        assert future.result(timeout=0.01) == sent
+    else:
+        out = future.result(timeout=0.01)
+        assert (out.failed, out.executed) == (True, False)
+        assert "Worker crashed" in out.error
+    assert respawns == [True]
+    assert handle._startup_failures == 0
 
 
 def test_ready_worker_resets_startup_failures_and_submits(handle, monkeypatch):
@@ -360,8 +392,8 @@ def test_startup_failures_stop_respawning_after_limit(monkeypatch):
         record_db="db",
         record_id="rid",
         device_id=0,
-        iterations=3,
         results_db_dir="/tmp",
+        stage_chain=default_stage_chain(iterations=3),
         max_startup_failures=3,
         on_startup_failure_limit=lambda worker, error: failures.append(
             (worker.idx, error)
@@ -430,9 +462,10 @@ def test_submit_after_executor_broken_returns_failed_future(monkeypatch):
 # -----------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("pass_stage_chain", [False, True], ids=["keywords", "stage_chain"])
 @pytest.mark.parametrize("short_circuit", [False, True])
-def test_async_executor_preserves_short_circuit_on_worker_respawn(
-    monkeypatch, short_circuit
+def test_async_executor_preserves_stage_chain_on_worker_respawn(
+    monkeypatch, short_circuit, pass_stage_chain
 ):
     import mneme.async_executor as mod
 
@@ -440,7 +473,7 @@ def test_async_executor_preserves_short_circuit_on_worker_respawn(
 
     def make_process(target, args, daemon):
         options = inspect.signature(target).bind(*args).arguments
-        worker_options.append(options["short_circuit"])
+        worker_options.append(options["stage_chain"])
         return DummyProcess()
 
     monkeypatch.setattr(mod.threading, "Thread", NoopThread, raising=True)
@@ -448,14 +481,20 @@ def test_async_executor_preserves_short_circuit_on_worker_respawn(
     monkeypatch.setattr(mod, "ProcessEvent", DummyEvent)
     monkeypatch.setattr(mod, "ProcessQueue", DummyQueue)
 
+    stage_chain = default_stage_chain(iterations=3, short_circuit=short_circuit)
+    run_options = (
+        {"stage_chain": stage_chain}
+        if pass_stage_chain
+        else {"iterations": 3, "short_circuit": short_circuit}
+    )
     exe = mod.AsyncReplayExecutor(
         record_db="db",
         record_id="rid",
-        iterations=3,
         results_db_dir="/tmp",
         num_workers=1,
-        short_circuit=short_circuit,
+        **run_options,
     )
+    assert (exe.iterations, exe.warmup, exe.short_circuit) == (3, 2, short_circuit)
     worker = exe.workers[0]
     worker._state.set()
     worker._process._alive = False
@@ -469,7 +508,41 @@ def test_async_executor_preserves_short_circuit_on_worker_respawn(
     monkeypatch.setattr(worker, "_spawn_process", stop_after_respawn)
     worker._shadow_process_loop()
 
-    assert worker_options == [short_circuit, short_circuit]
+    assert worker_options == [stage_chain, stage_chain]
+
+
+@pytest.mark.parametrize(
+    "run_options, message",
+    [
+        ({"stage_chain": default_stage_chain(), "iterations": 3}, "not both"),
+        ({"stage_chain": default_stage_chain(), "warmup": 0}, "not both"),
+        ({"stage_chain": default_stage_chain(), "short_circuit": False}, "not both"),
+        ({}, "needs stage_chain or iterations"),
+    ],
+)
+def test_async_executor_rejects_ambiguous_run_options(run_options, message):
+    with pytest.raises(ValueError, match=message):
+        AsyncReplayExecutor(
+            record_db="db", record_id="rid", results_db_dir="/tmp", num_workers=0,
+            **run_options,
+        )
+
+
+@pytest.mark.parametrize(
+    "stage, missing_kind, attribute",
+    [
+        (VerificationStage(), "timing", "iterations"),
+        (VerificationStage(), "timing", "warmup"),
+    ],
+)
+def test_async_executor_stage_attributes_need_their_stage(stage, missing_kind, attribute):
+    exe = AsyncReplayExecutor(
+        record_db="db", record_id="rid", results_db_dir="/tmp", num_workers=0,
+        stage_chain=StageChain((stage,)),
+    )
+
+    with pytest.raises(AttributeError, match=f"no {missing_kind} stage"):
+        getattr(exe, attribute)
 
 
 def test_async_executor_submit(monkeypatch):
