@@ -7,12 +7,15 @@ from ctypes import c_size_t
 
 from .llvm import ffi
 
-# Experimentally found to be ideal on Mi300A loading from Lustre
-# other systems and software stacks may be different
-DEFAULT_BUFFER_SIZE = 32 << 20
-ffi.lib.MnemePy_minSnapshotBufferSize.argtypes = []
-ffi.lib.MnemePy_minSnapshotBufferSize.restype = c_size_t
-MIN_BUFFER_SIZE = ffi.lib.MnemePy_minSnapshotBufferSize()
+
+def _native_size(fn):
+    fn.argtypes = []
+    fn.restype = c_size_t
+    return fn()
+
+
+DEFAULT_BUFFER_SIZE = _native_size(ffi.lib.MnemePy_defaultSnapshotBufferSize)
+MIN_BUFFER_SIZE = _native_size(ffi.lib.MnemePy_minSnapshotBufferSize)
 
 
 def buffer_bytes(value):
@@ -34,5 +37,5 @@ def buffer_bytes(value):
 def add_buffer_size_arg(parser):
     parser.add_argument(
         "--buffer-size", type=buffer_bytes, default=argparse.SUPPRESS,
-        help=f"Size of the snapshot staging buffer, e.g. 4MiB (minimum: {MIN_BUFFER_SIZE >> 10}KiB, default: 32MiB)",
+        help=f"Size of the snapshot staging buffer, e.g. 4MiB (minimum: {MIN_BUFFER_SIZE >> 10}KiB, default: {DEFAULT_BUFFER_SIZE >> 20}MiB)",
     )

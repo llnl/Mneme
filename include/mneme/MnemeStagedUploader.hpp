@@ -38,6 +38,8 @@ template <DeviceVendors V> class StagedUploader {
 
 public:
   static constexpr size_t MinBufferSize = 64 << 10;
+  // Fastest on MI300A loading from Lustre; other systems may differ.
+  static constexpr size_t DefaultBufferSize = 32 << 20;
 
   explicit StagedUploader(size_t BufferSize) : BufferSize(BufferSize) {
     if (BufferSize < MinBufferSize)

@@ -30,6 +30,10 @@ API_EXPORT(size_t) MnemePy_minSnapshotBufferSize() {
   return StagedUploader<Vendor>::MinBufferSize;
 }
 
+API_EXPORT(size_t) MnemePy_defaultSnapshotBufferSize() {
+  return StagedUploader<Vendor>::DefaultBufferSize;
+}
+
 // A standalone epilogue can use ProFile as a diff base without mapping its VAs.
 API_EXPORT(void)
 MnemePy_openMemStates(const char *Name, const char *ProFile,
