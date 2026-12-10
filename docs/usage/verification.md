@@ -57,7 +57,7 @@ vecAdd<<<8, 64>>>(d_in, d_out, N);
 ```
 
 Record and replay as usual.
-The replay result reports `"verified": true`
+The verification stage of the replay result reports `"verified": true`
 when every buffer passes its comparison.
 Buffers without annotations are compared byte for byte.
 
