@@ -1,7 +1,7 @@
-#include "state_loader.hpp"
 #include "llvm/core.h"
 #include <memory>
 #include <mneme/MnemePython.hpp>
+#include <mneme/MnemeSnapshotLoader.hpp>
 #include <mneme/MnemeUtils.hpp>
 #include <string>
 #include <utility>
@@ -26,18 +26,26 @@ prologueAndEpilogue(MnemeDeviceMemStateRef v1, MnemeDeviceMemStateRef v2) {
 }
 
 extern "C" {
+API_EXPORT(size_t) MnemePy_minSnapshotBufferSize() {
+  return StagedUploader<Vendor>::MinBufferSize;
+}
+
+API_EXPORT(size_t) MnemePy_defaultSnapshotBufferSize() {
+  return StagedUploader<Vendor>::DefaultBufferSize;
+}
+
 // A standalone epilogue can use ProFile as a diff base without mapping its VAs.
 API_EXPORT(void)
 MnemePy_openMemStates(const char *Name, const char *ProFile,
                       const char *EpiFile, size_t BufferSize,
                       MnemeDeviceMemStateRef *ProOut,
                       MnemeDeviceMemStateRef *EpiOut) {
-  StateLoader<Vendor> Loader(BufferSize);
-  auto Pro = ProOut ? Loader.prologue(Name, ProFile) : nullptr;
-  auto Epi =
-      EpiOut ? Loader.epilogue(Name, EpiFile, ProFile, Pro.get()) : nullptr;
-  Loader.finish();
-  
+  StagedUploader<Vendor> Uploader(BufferSize);
+  auto Pro = ProOut ? loadPrologue(Uploader, Name, ProFile) : nullptr;
+  auto Epi = EpiOut ? loadEpilogue(Uploader, Name, EpiFile, ProFile, Pro.get())
+                    : nullptr;
+  finishLoads<Vendor>();
+
   if (ProOut)
     *ProOut = wrap(Pro.release());
   if (EpiOut)
