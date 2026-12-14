@@ -7,11 +7,11 @@ file(GLOB MNEME_SRC "./*.cpp")
 
 add_library(mneme SHARED ${LLVM_SRC} ${PROTEUS_SRC} ${MNEME_SRC} ${MnemeCoreSrcDir}/MnemeDeviceCode.cpp ${MnemeCoreSrcDir}/MnemeAnnotationInternal.cpp)
 if (MNEME_ENABLE_HIP)
-  set_source_files_properties(${MnemeCoreSrcDir}/MnemeDeviceCode.cpp PROPERTIES LANGUAGE HIP)
+  set_source_files_properties(diff_scatter.cpp ${MnemeCoreSrcDir}/MnemeDeviceCode.cpp PROPERTIES LANGUAGE HIP)
   set_target_properties(mneme PROPERTIES LINKER_LANGUAGE HIP)
   target_compile_definitions(mneme PRIVATE MNEME_ENABLE_HIP)
 elseif(MNEME_ENABLE_CUDA)
-  set_source_files_properties(${MnemeCoreSrcDir}/MnemeDeviceCode.cpp PROPERTIES LANGUAGE CUDA)
+  set_source_files_properties(diff_scatter.cpp ${MnemeCoreSrcDir}/MnemeDeviceCode.cpp PROPERTIES LANGUAGE CUDA)
   target_compile_definitions(mneme PRIVATE MNEME_ENABLE_CUDA)
 endif()
 
