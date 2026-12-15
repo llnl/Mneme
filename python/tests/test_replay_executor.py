@@ -790,12 +790,14 @@ def test_execute_orchestrates_verification_and_timing_stages(
     with mod.BaseExecutor(
         record_db="x",
         record_id="rid",
+        device_id=3,
         stage_chain=replay_stages.default_stage_chain(
             iterations=3, short_circuit=short_circuit
         ),
     ) as executor:
         outcome = executor.execute(mod.ExperimentConfiguration(), ir)
 
+    assert outcome.result.gpu_id == 3
     timed = verified or not short_circuit
     assert outcome.result.chain == {"short_circuit": short_circuit}
     assert outcome.result.stages["verification"].config == {"record_build_stats": False}
@@ -847,7 +849,9 @@ def test_stage_chain_rejects_mismatched_result_kind():
             return TimingResult()
 
     experiment = types.SimpleNamespace(
-        executor=types.SimpleNamespace(record_id="rid"), config={}, most_recent_artifact=None
+        executor=types.SimpleNamespace(record_id="rid", device_id=0),
+        config={},
+        most_recent_artifact=None,
     )
     chain = replay_stages.StageChain((BrokenStage(), TimingStage()))
     outcome = chain.execute(experiment)
@@ -882,40 +886,6 @@ def test_executor_rejects_missing_pass_plugin(monkeypatch, tmp_path):
 
     with pytest.raises(ValueError, match=f"Pass plugin library not found: {missing}"):
         mod.BaseExecutor(record_db="x", record_id="rid", pass_plugins=[str(missing)])
-
-
-def test_tuneworker_process_payload_sets_gpu_id(monkeypatch):
-    mod = _reload_executor_module(monkeypatch)
-
-    kernel = FakeKernelDescr()
-    rec = FakeRecordedExecution(kernel)
-
-    monkeypatch.setattr(
-        mod.RecordedExecution, "from_json", staticmethod(lambda _: rec), raising=True
-    )
-    monkeypatch.setattr(mod, "set_device", lambda _: None, raising=True)
-    monkeypatch.setattr(mod, "get_device_arch", lambda: "sm", raising=True)
-    monkeypatch.setattr(mod, "get_device_count", lambda: 1, raising=True)
-
-    worker = mod.TuneWorker(record_db="x", record_id="rid", device_id=2)
-
-    def fake_execute(self, cfg, ir_mod):
-        return replay_stages.ChainOutcome(
-            mod.ExperimentResult(
-                stages={
-                    "verification": StageOutcome.completed(VerificationResult()),
-                    "timing": StageOutcome.completed(TimingResult()),
-                },
-                chain={"short_circuit": False},
-            )
-        )
-
-    monkeypatch.setattr(mod.BaseExecutor, "execute", fake_execute, raising=True)
-
-    res = worker.process_payload(FakeModule("root"), mod.ExperimentConfiguration())
-
-    assert res.gpu_id == 2
-    assert not res.failed
 
 
 @pytest.mark.parametrize(
@@ -963,6 +933,7 @@ def test_tuneworker_process_payload_reports_failed_stage(
             mod.parse_assembly(""), mod.ExperimentConfiguration()
         )
 
+    assert res.gpu_id == 2
     assert res.failed is True
     assert res.error is None
     assert "unknown pass name 'defualt<O3>'" in res.stages["verification"].error

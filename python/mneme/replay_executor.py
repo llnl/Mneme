@@ -595,9 +595,7 @@ class TuneWorker(BaseExecutor):
         self.needs_fresh_process = outcome.exception is not None and not isinstance(
             outcome.exception, self._HOST_SIDE_ERRORS
         )
-        result = outcome.result
-        result.gpu_id = self.device_id
-        return result
+        return outcome.result
 
     @staticmethod
     @tracing.traced("worker", flush_after=True)

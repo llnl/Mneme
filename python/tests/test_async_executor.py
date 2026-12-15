@@ -164,6 +164,29 @@ def test_process_result_sets_future(handle):
     assert handle.current is None
 
 
+def test_unregistered_result_fails_only_its_own_future(handle):
+    bad = EvalFuture(1, ExperimentConfiguration())
+    good = EvalFuture(2, ExperimentConfiguration())
+    handle.global_q.put(bad)
+    handle.global_q.put(good)
+    handle._submit()
+    data = {"stages": {"unregistered": {"status": "completed", "result": {}}}}
+    handle._ipc_read_q.put({"exp_id": 1, "data": data})
+    handle._try_receive()
+
+    assert bad.done()
+    assert "Unknown stage kind 'unregistered'" in bad.result().error
+    assert handle.current is None
+    assert handle._action == handle.StateMachine.SUBMIT
+
+    handle._submit()
+    expected = ExperimentResult(gpu_id=3)
+    handle._ipc_read_q.put({"exp_id": 2, "data": expected.to_dict()})
+    handle._try_receive()
+    assert good.done()
+    assert good.result() == expected
+
+
 def test_process_result_wrong_id_sets_error(handle):
     future = EvalFuture(1, ExperimentConfiguration())
     handle.current = future

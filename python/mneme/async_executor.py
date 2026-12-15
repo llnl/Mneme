@@ -7,7 +7,7 @@ from multiprocessing import Process
 from multiprocessing import Queue as ProcessQueue
 from pathlib import Path
 from threading import Event as ThreadEvent
-from typing import Callable, Dict, Optional, Sequence, Union
+from typing import Callable, Optional, Sequence, Union
 
 from mneme.futures import EvalFuture
 from mneme.mneme_logging import logger
@@ -298,7 +298,14 @@ class TuneWorkerHandle:
         logger.debug(
             f"[{self.__class__.__name__}-{self.device_id}] finished experiment {self.current.job_id}"
         )
-        self.current.set_result(ExperimentResult.from_dict(msg["data"]))
+        try:
+            result = ExperimentResult.from_dict(msg["data"])
+        except Exception as error:
+            self.current.set_error(
+                f"Failed to deserialize result for job {self.current.job_id}: {error}"
+            )
+        else:
+            self.current.set_result(result)
         self.current = None
 
     def _try_receive(self, timeout: float = 1):
@@ -509,7 +516,6 @@ class AsyncReplayExecutor:
             stage_chain = default_stage_chain()
 
         self.global_q = _WorkQueue()
-        self._futures: Dict[int, EvalFuture] = {}
         self._next_id = 0
         self._lock = threading.Lock()
         self._ir_revision = 0
@@ -594,7 +600,6 @@ class AsyncReplayExecutor:
             self._next_id += 1
             logger.debug(f"[{self.__class__.__name__}] Submitting job {job_id}")
             future = EvalFuture(job_id, config, self._ir_revision, self._ir_data)
-            self._futures[job_id] = future
             if self.global_q.shutdown_requested.is_set():
                 future.set_error(_SHUTDOWN_ERROR)
             elif self._broken_error is not None:
