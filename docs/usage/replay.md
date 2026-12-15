@@ -10,6 +10,8 @@ After executing the kernel, Mneme compares the resulting device memory
 state against the recorded **epilogue** snapshot.  The replay result
 reports `"verified": true` when the comparison passes for every
 recorded memory blob.
+When the comparison fails, `mneme replay` exits with status 3
+(see [CLI → Exit status](cli.md#exit-status)).
 
 By default the comparison is **byte-exact**.  If the application
 annotated device buffers with `mneme::annotate()` before the recorded

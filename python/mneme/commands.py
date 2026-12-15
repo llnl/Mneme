@@ -42,6 +42,8 @@ from mneme.recorded_execution import RecordedExecution
 from mneme.replay_executor import BaseExecutor, noop_verifies_warning
 from mneme.utils import MnemeEncoder
 
+VERIFICATION_FAILED_EXIT_CODE = 3
+
 
 def _copy_or_move(sources, dest, move=False):
     for s in sources:
@@ -960,4 +962,11 @@ class Replay(BaseExecutor):
                 json.dumps(out, cls=MnemeEncoder, indent=2),
             )
 
+        if not res.verified:
+            print(
+                f"mneme: replay of record {executor.record_id} did not match "
+                "the recording (verified: false)",
+                file=sys.stderr,
+            )
+            return VERIFICATION_FAILED_EXIT_CODE
         return 0
