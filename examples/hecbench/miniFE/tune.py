@@ -22,9 +22,11 @@ import sys
 import optuna
 
 from mneme.async_executor import AsyncReplayExecutor
+from mneme.replay_stages import default_stage_chain
 from mneme.mneme_types import ExperimentConfiguration
 from mneme.recorded_execution import RecordedExecution
 from mneme.tuning.sample_strategy import OptunaSamplingStrategy
+from mneme.tuning.session import classify_result
 from mneme.tuning.search_space import SearchSpace, BoolParam, RealRangeParam
 
 
@@ -143,12 +145,13 @@ def tune(executor, record_db, record_id):
     print(json.dumps(baseline_config.to_dict()))
 
     baseline_result = executor.evaluate(baseline_config)
-    if not baseline_result.verified:
-        print("Cannot verify baseline execution exiting")
+    if classify_result(baseline_result) != "verified":
+        print("Baseline replay failed verification or produced no timing samples.")
         return 1
 
-    baseline_time = statistics.mean(baseline_result.exec_time)
-    print(f"Average baseline time {baseline_time}, {baseline_result.exec_time}")
+    baseline = baseline_result.stages["timing"].result
+    baseline_time = statistics.mean(baseline.exec_time)
+    print(f"Average baseline time {baseline_time}, {baseline.exec_time}")
 
     start = time.time()
 
@@ -164,8 +167,9 @@ def tune(executor, record_db, record_id):
             continue
 
         val = executor.evaluate(config)
-        if val.verified:
-            avg_time = statistics.mean(val.exec_time)
+        if classify_result(val) == "verified":
+            timing = val.stages["timing"].result
+            avg_time = statistics.mean(timing.exec_time)
             speedup = baseline_time / avg_time
 
             ctrial.set_user_attr("mneme.config", config.to_dict())
@@ -176,15 +180,16 @@ def tune(executor, record_db, record_id):
                 f"\tExperiment {i+1} with options MaxThreads:{config.max_threads} GridX: {config.grid.x} BlockX: {config.block.x} shows speedup over  base line : {speedup} and total time: {avg_time}"
             )
         else:
-            study.tell(ctrial, (1 << 64) - 1)
+            study.tell(ctrial, state=optuna.trial.TrialState.FAIL)
             print(i, config.hash(), f"Experiment failed with {val.failure_message}")
 
     end = time.time()
+    if not study.get_trials(states=(optuna.trial.TrialState.COMPLETE,)):
+        print("No verified configuration produced timing samples.")
+        return 1
     best = study.best_trial
     print(f"Optimal speedup is {study.best_trial.value}")
-    print(
-        f"Tuning time was {end - start} to perform 200 samples, each sample was executed {executor.iterations+1} times"
-    )
+    print(f"Tuning took {end - start} seconds for {len(study.trials)} trials")
     return 0
 
 
@@ -194,7 +199,7 @@ def main(argv: list[str]) -> int:
     executor = AsyncReplayExecutor(
         record_db=args.record_db,
         record_id=args.record_id,
-        iterations=5,
+        stage_chain=default_stage_chain(iterations=5),
         results_db_dir="./",
         num_workers=1,
     )

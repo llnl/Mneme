@@ -34,7 +34,7 @@ def replay_records(database, records):
         report, _ = json.JSONDecoder().raw_decode(
             result.stdout[result.stdout.index('{\n  "Replay-config"'):]
         )
-        verification = report["Result"]["stages"]["verification"]
+        verification = report["Result"]["stages"]["verification"]["result"]
         assert verification["verified"], report
         assert not verification["noop_verifies"], report
         print(f"PASS: replay {database.name} instance {record_id}", flush=True)

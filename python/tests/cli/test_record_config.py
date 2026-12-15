@@ -95,5 +95,5 @@ def test_config_record_and_replay(build_test_program, tmp_path):
     report, _ = json.JSONDecoder().raw_decode(
         result.stdout[result.stdout.index('{\n  "Replay-config"'):]
     )
-    assert report["Result"]["stages"]["verification"]["verified"]
-    assert not report["Result"]["stages"]["verification"]["noop_verifies"]
+    assert report["Result"]["stages"]["verification"]["result"]["verified"]
+    assert not report["Result"]["stages"]["verification"]["result"]["noop_verifies"]

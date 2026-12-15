@@ -168,13 +168,10 @@ class EvalFuture:
             if not self._done:
                 self._cond.wait(timeout=timeout)
 
-            if self._error:
+            if self._error is not None:
                 if self._result is None:
-                    return ExperimentResult(
-                        error=self._error, failed=True, executed=False
-                    )
-                else:
-                    self._result.error = self._error
+                    return ExperimentResult(error=self._error)
+                self._result.error = self._error
 
                 raise RuntimeError(self._error)
 

@@ -33,7 +33,7 @@ import yaml
 
 from mneme.llvm import utils
 from mneme.mneme_logging import logger
-from mneme.mneme_types import ExperimentConfiguration, ExperimentResult, dim3
+from mneme.mneme_types import ExperimentConfiguration, dim3
 from mneme.state_loader import add_buffer_size_arg
 from mneme.pass_plugins import add_pass_plugin_args
 from mneme.proteus import jit
@@ -957,7 +957,7 @@ class Replay(BaseExecutor):
                 else:
                     with open(executor.output_ll, "w") as fd:
                         fd.write(str(outcome.last_artifact.ir_module))
-            res = ExperimentResult(outcome.stages.values(), chain=outcome.chain)
+            res = outcome.result
             out = {"Replay-config": exp.to_dict(), "Result": res.to_dict()}
             print(
                 json.dumps(out, cls=MnemeEncoder, indent=2),
@@ -965,7 +965,12 @@ class Replay(BaseExecutor):
 
         if res.failed:
             return 1
-        if not res.verified:
+        verification = res.stages.get("verification")
+        if (
+            verification is None
+            or verification.result is None
+            or not verification.result.verified
+        ):
             print(
                 f"mneme: replay of record {executor.record_id} did not match "
                 "the recording (verified: false)",

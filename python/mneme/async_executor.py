@@ -7,18 +7,13 @@ from multiprocessing import Process
 from multiprocessing import Queue as ProcessQueue
 from pathlib import Path
 from threading import Event as ThreadEvent
-from typing import Callable, Dict, Optional, Sequence, Type, Union
+from typing import Callable, Dict, Optional, Sequence, Union
 
 from mneme.futures import EvalFuture
 from mneme.mneme_logging import logger
 from mneme.state_loader import DEFAULT_BUFFER_SIZE
 from mneme.replay_executor import TuneWorker
-from mneme.replay_stages import (
-    ReplayStage,
-    StageChain,
-    TimingStage,
-    default_stage_chain,
-)
+from mneme.replay_stages import StageChain, default_stage_chain
 from mneme.mneme_types import ExperimentConfiguration, ExperimentResult
 
 
@@ -480,24 +475,16 @@ class AsyncReplayExecutor:
         self,
         record_db: str,
         record_id: str,
-        iterations: Optional[int] = None,
-        results_db_dir: Optional[str] = None,
-        num_workers: Optional[int] = None,
-        warmup: Optional[int] = None,
-        max_startup_failures: int = 3,
-        short_circuit: Optional[bool] = None,
-        pass_plugins: Sequence[str] = (),
-        buffer_size: int = DEFAULT_BUFFER_SIZE,
+        results_db_dir: str,
+        num_workers: int,
         *,
         stage_chain: Optional[StageChain] = None,
+        max_startup_failures: int = 3,
+        pass_plugins: Sequence[str] = (),
+        buffer_size: int = DEFAULT_BUFFER_SIZE,
     ):
         """
         Construct an asynchronous executor with a fixed-size worker pool.
-
-        The stages of every experiment are given either as ``stage_chain`` or by
-        ``iterations`` (required then), ``warmup`` (default 2) and
-        ``short_circuit`` (default ``False``), which build
-        :func:`~mneme.replay_stages.default_stage_chain`.
 
         Parameters
         ----------
@@ -505,64 +492,21 @@ class AsyncReplayExecutor:
             Path to the recorded execution database/file.
         record_id : str
             Identifier of the recorded kernel instance inside ``record_db``.
-        iterations : int, optional
-            Number of measured launches of the timing stage.
         results_db_dir : str
             Directory where workers write logs and optional output artifacts.
-            Required.
         num_workers : int
-            Number of worker processes to launch. Required.
-        warmup : int, optional
-            Number of launches of the timing stage before the measured ones.
+            Number of worker processes to launch.
+        stage_chain : StageChain, optional
+            Stages every worker executes per experiment. Defaults to
+            :func:`~mneme.replay_stages.default_stage_chain`.
         max_startup_failures : int
             Maximum number of consecutive pre-readiness startup failures allowed per
             worker before that worker stops respawning.
-        short_circuit : bool, optional
-            Whether to cancel the timing stage when verification fails.
         pass_plugins : Sequence[str]
             Pass plugin libraries every worker loads into the JIT.
-        stage_chain : StageChain, optional
-            Stages every worker executes per experiment. Mutually exclusive with
-            ``iterations``, ``warmup`` and ``short_circuit``.
-
-        Raises
-        ------
-        TypeError
-            If ``results_db_dir`` or ``num_workers`` is missing.
-        ValueError
-            If ``stage_chain`` is given together with ``iterations``, ``warmup`` or
-            ``short_circuit``, or if neither ``stage_chain`` nor ``iterations`` is
-            given.
         """
-        if results_db_dir is None:
-            raise TypeError(
-                "AsyncReplayExecutor.__init__() missing required argument: "
-                "'results_db_dir'"
-            )
-        if num_workers is None:
-            raise TypeError(
-                "AsyncReplayExecutor.__init__() missing required argument: "
-                "'num_workers'"
-            )
-        stage_options = {
-            name: value
-            for name, value in (
-                ("iterations", iterations),
-                ("warmup", warmup),
-                ("short_circuit", short_circuit),
-            )
-            if value is not None
-        }
-        if stage_chain is not None and stage_options:
-            raise ValueError(
-                "AsyncReplayExecutor takes either stage_chain or "
-                "iterations/warmup/short_circuit, not both; got stage_chain and "
-                f"{', '.join(stage_options)}"
-            )
         if stage_chain is None:
-            if iterations is None:
-                raise ValueError("AsyncReplayExecutor needs stage_chain or iterations")
-            stage_chain = default_stage_chain(**stage_options)
+            stage_chain = default_stage_chain()
 
         self.global_q = _WorkQueue()
         self._futures: Dict[int, EvalFuture] = {}
@@ -593,29 +537,6 @@ class AsyncReplayExecutor:
                     buffer_size=buffer_size,
                 )
             )
-
-    @property
-    def iterations(self) -> int:
-        """Number of measured launches of the stage chain's timing stage."""
-        return self._stage_of_type(TimingStage).iterations
-
-    @property
-    def warmup(self) -> int:
-        """Number of launches of the stage chain's timing stage before the measured ones."""
-        return self._stage_of_type(TimingStage).warmup
-
-    @property
-    def short_circuit(self) -> bool:
-        """Whether a stage that did not pass cancels the later stages of the chain."""
-        return self.stage_chain.short_circuit
-
-    def _stage_of_type(self, stage_type: Type[ReplayStage]) -> ReplayStage:
-        for stage in self.stage_chain.stages:
-            if isinstance(stage, stage_type):
-                return stage
-        raise AttributeError(
-            f"The stage chain of this AsyncReplayExecutor has no {stage_type.kind} stage"
-        )
 
     def _handle_startup_failure_limit(self, worker: TuneWorkerHandle, error: str):
         with self._lock:

@@ -11,7 +11,7 @@ from mneme.mneme_types import (
     VerificationResult,
 )
 from mneme.futures import EvalFuture
-from mneme.replay_stages import StageChain, TimingStage, VerificationStage, default_stage_chain
+from mneme.replay_stages import StageChain, VerificationStage, default_stage_chain
 from mneme.async_executor import (
     pop,
     TuneWorkerHandle,
@@ -147,7 +147,9 @@ def test_process_result_sets_future(handle):
     future = EvalFuture(7, ExperimentConfiguration())
     handle.current = future
 
-    sent = ExperimentResult([VerificationResult(verified=False)], executed=False)
+    sent = ExperimentResult(
+        stages={"verification": StageOutcome.completed(VerificationResult(verified=False))}
+    )
     msg = {
         "exp_id": 7,
         "data": sent.to_dict(),
@@ -157,8 +159,8 @@ def test_process_result_sets_future(handle):
 
     assert future.done()
     assert future.result() == sent
-    assert future.result().verification is not None
-    assert future.result().timing is None
+    assert future.result().stages["verification"].result is not None
+    assert "timing" not in future.result().stages
     assert handle.current is None
 
 
@@ -221,7 +223,7 @@ def test_try_receive_processes_message(handle):
     handle._ipc_read_q.put(
         {
             "exp_id": 5,
-            "data": ExperimentResult(executed=True).to_dict(),
+            "data": ExperimentResult().to_dict(),
         }
     )
 
@@ -255,7 +257,6 @@ def test_worker_crash_marks_future_failed(handle):
     out = future.result(timeout=0.01)
     assert isinstance(out, ExperimentResult)
     assert out.failed is True
-    assert out.executed is False
     assert "Worker crashed" in out.error
 
 
@@ -272,10 +273,10 @@ def test_dead_worker_branch_resolves_future_and_respawns(handle, exitcode, sent_
     handle._process.exitcode = exitcode
     handle._ipc_read_q = queue.Queue()
     sent = ExperimentResult(
-        [
-            StageOutcome.failed("verification", "hipErrorIllegalAddress"),
-            StageOutcome.cancelled("timing"),
-        ]
+        stages={
+            "verification": StageOutcome.failed("verification", "hipErrorIllegalAddress"),
+            "timing": StageOutcome.cancelled("timing"),
+        }
     )
     if sent_result:
         handle._ipc_read_q.put({"exp_id": 1, "data": sent.to_dict()})
@@ -297,7 +298,7 @@ def test_dead_worker_branch_resolves_future_and_respawns(handle, exitcode, sent_
         assert future.result(timeout=0.01) == sent
     else:
         out = future.result(timeout=0.01)
-        assert (out.failed, out.executed) == (True, False)
+        assert out.failed
         assert "Worker crashed" in out.error
     assert respawns == [True]
     assert handle._startup_failures == 0
@@ -328,7 +329,7 @@ def test_ready_worker_resets_startup_failures_and_submits(handle, monkeypatch):
         assert handle.current is future
         assert handle._action == handle.StateMachine.RECEIVE
         handle._ipc_read_q.put(
-            {"exp_id": future.job_id, "data": ExperimentResult(executed=True).to_dict()}
+            {"exp_id": future.job_id, "data": ExperimentResult().to_dict()}
         )
         handle.global_q.shutdown()
 
@@ -366,14 +367,13 @@ def test_shutdown_resolves_current_future_after_worker_exit(handle, result_waiti
     handle._process._alive = False
     if result_waiting:
         handle._ipc_read_q.put(
-            {"exp_id": future.job_id, "data": ExperimentResult(executed=True).to_dict()}
+            {"exp_id": future.job_id, "data": ExperimentResult().to_dict()}
         )
     handle.global_q.shutdown()
 
     handle._shadow_process_loop()
 
     assert future.done()
-    assert future.result().executed is result_waiting
     assert future.result().failed is not result_waiting
 
 
@@ -419,7 +419,6 @@ def test_executor_does_not_fail_pending_work_until_all_workers_fail(monkeypatch)
     exe = mod.AsyncReplayExecutor(
         record_db="db",
         record_id="rid",
-        iterations=3,
         results_db_dir="/tmp",
         num_workers=2,
         max_startup_failures=3,
@@ -433,7 +432,6 @@ def test_executor_does_not_fail_pending_work_until_all_workers_fail(monkeypatch)
     out = future.result(timeout=0.01)
 
     assert out.failed is True
-    assert out.executed is False
     assert "failed to start after 3 attempts" in out.error
 
 
@@ -443,7 +441,6 @@ def test_submit_after_executor_broken_returns_failed_future(monkeypatch):
     exe = AsyncReplayExecutor(
         record_db="db",
         record_id="rid",
-        iterations=3,
         results_db_dir="/tmp",
         num_workers=0,
     )
@@ -453,7 +450,6 @@ def test_submit_after_executor_broken_returns_failed_future(monkeypatch):
     out = future.result(timeout=0.01)
 
     assert out.failed is True
-    assert out.executed is False
     assert out.error == "all workers failed to start"
 
 
@@ -462,11 +458,15 @@ def test_submit_after_executor_broken_returns_failed_future(monkeypatch):
 # -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("pass_stage_chain", [False, True], ids=["keywords", "stage_chain"])
-@pytest.mark.parametrize("short_circuit", [False, True])
-def test_async_executor_preserves_stage_chain_on_worker_respawn(
-    monkeypatch, short_circuit, pass_stage_chain
-):
+@pytest.mark.parametrize(
+    "stage_chain",
+    [
+        None,
+        default_stage_chain(iterations=7, short_circuit=True),
+        StageChain((VerificationStage(),)),
+    ],
+)
+def test_async_executor_preserves_stage_chain_on_worker_respawn(monkeypatch, stage_chain):
     import mneme.async_executor as mod
 
     worker_options = []
@@ -481,20 +481,15 @@ def test_async_executor_preserves_stage_chain_on_worker_respawn(
     monkeypatch.setattr(mod, "ProcessEvent", DummyEvent)
     monkeypatch.setattr(mod, "ProcessQueue", DummyQueue)
 
-    stage_chain = default_stage_chain(iterations=3, short_circuit=short_circuit)
-    run_options = (
-        {"stage_chain": stage_chain}
-        if pass_stage_chain
-        else {"iterations": 3, "short_circuit": short_circuit}
-    )
     exe = mod.AsyncReplayExecutor(
         record_db="db",
         record_id="rid",
         results_db_dir="/tmp",
         num_workers=1,
-        **run_options,
+        stage_chain=stage_chain,
     )
-    assert (exe.iterations, exe.warmup, exe.short_circuit) == (3, 2, short_circuit)
+    expected = stage_chain if stage_chain is not None else default_stage_chain()
+    assert exe.stage_chain == expected
     worker = exe.workers[0]
     worker._state.set()
     worker._process._alive = False
@@ -508,41 +503,7 @@ def test_async_executor_preserves_stage_chain_on_worker_respawn(
     monkeypatch.setattr(worker, "_spawn_process", stop_after_respawn)
     worker._shadow_process_loop()
 
-    assert worker_options == [stage_chain, stage_chain]
-
-
-@pytest.mark.parametrize(
-    "run_options, message",
-    [
-        ({"stage_chain": default_stage_chain(), "iterations": 3}, "not both"),
-        ({"stage_chain": default_stage_chain(), "warmup": 0}, "not both"),
-        ({"stage_chain": default_stage_chain(), "short_circuit": False}, "not both"),
-        ({}, "needs stage_chain or iterations"),
-    ],
-)
-def test_async_executor_rejects_ambiguous_run_options(run_options, message):
-    with pytest.raises(ValueError, match=message):
-        AsyncReplayExecutor(
-            record_db="db", record_id="rid", results_db_dir="/tmp", num_workers=0,
-            **run_options,
-        )
-
-
-@pytest.mark.parametrize(
-    "stage, missing_kind, attribute",
-    [
-        (VerificationStage(), "timing", "iterations"),
-        (VerificationStage(), "timing", "warmup"),
-    ],
-)
-def test_async_executor_stage_attributes_need_their_stage(stage, missing_kind, attribute):
-    exe = AsyncReplayExecutor(
-        record_db="db", record_id="rid", results_db_dir="/tmp", num_workers=0,
-        stage_chain=StageChain((stage,)),
-    )
-
-    with pytest.raises(AttributeError, match=f"no {missing_kind} stage"):
-        getattr(exe, attribute)
+    assert worker_options == [expected, expected]
 
 
 def test_async_executor_submit(monkeypatch):
@@ -551,7 +512,6 @@ def test_async_executor_submit(monkeypatch):
     exe = AsyncReplayExecutor(
         record_db="db",
         record_id="rid",
-        iterations=3,
         results_db_dir="/tmp",
         num_workers=0,
     )
@@ -569,20 +529,19 @@ def test_async_executor_evaluate(monkeypatch):
     exe = AsyncReplayExecutor(
         record_db="db",
         record_id="rid",
-        iterations=3,
         results_db_dir="/tmp",
         num_workers=0,
     )
 
     # fake future
-    res = ExperimentResult(executed=True)
+    res = ExperimentResult()
     fut = EvalFuture(0, ExperimentConfiguration())
     fut.set_result(res)
 
     monkeypatch.setattr(exe, "submit", lambda cfg: fut)
 
     out = exe.evaluate(ExperimentConfiguration())
-    assert out.executed is True
+    assert out is res
 
 
 def test_async_executor_set_ir_only_affects_subsequent_work(monkeypatch):
@@ -591,7 +550,6 @@ def test_async_executor_set_ir_only_affects_subsequent_work(monkeypatch):
     exe = AsyncReplayExecutor(
         record_db="db",
         record_id="rid",
-        iterations=3,
         results_db_dir="/tmp",
         num_workers=0,
     )
@@ -612,7 +570,6 @@ def test_async_executor_set_ir_normalizes_path(monkeypatch, tmp_path):
     exe = AsyncReplayExecutor(
         record_db="db",
         record_id="rid",
-        iterations=3,
         results_db_dir="/tmp",
         num_workers=0,
     )
@@ -647,7 +604,6 @@ def test_async_executor_shutdown(monkeypatch):
     exe = AsyncReplayExecutor(
         record_db="db",
         record_id="rid",
-        iterations=3,
         results_db_dir="/tmp",
         num_workers=2,
     )
@@ -698,7 +654,6 @@ def test_worker_process_receives_pass_plugins(monkeypatch):
     mod.AsyncReplayExecutor(
         record_db="db",
         record_id="rid",
-        iterations=3,
         results_db_dir="/tmp",
         num_workers=2,
         pass_plugins=pass_plugins,

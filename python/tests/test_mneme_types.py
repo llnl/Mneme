@@ -1,7 +1,6 @@
 import pytest
 import json
 import copy
-import warnings
 from dataclasses import dataclass, field
 from typing import ClassVar, Dict, Optional
 from mneme.mneme_types import (
@@ -189,29 +188,8 @@ def test_experiment_configuration_hash_deterministic_across_dict_key_order():
     assert h1 == h2
 
 
-FLAT_RESULT = {
-    "preprocess_ir_time": 0.5,
-    "opt_time": 1.5,
-    "codegen_time": 2.5,
-    "obj_size": 4096,
-    "exec_time": [7, 8, 9],
-    "verified": True,
-    "noop_verifies": True,
-    "executed": True,
-    "failed": False,
-    "start_time": "2025-01-01T00:00:00",
-    "end_time": "2025-01-01T00:00:01",
-    "gpu_id": 1,
-    "const_mem_usage": 1,
-    "local_mem_usage": 2,
-    "reg_usage": 3,
-    "error": "",
-}
-
 NESTED_RESULT = {
-    "executed": True,
-    "failed": False,
-    "error": "",
+    "error": None,
     "start_time": "2025-01-01T00:00:00",
     "end_time": "2025-01-01T00:00:01",
     "gpu_id": 1,
@@ -219,31 +197,28 @@ NESTED_RESULT = {
         "verification": {
             "status": "completed",
             "config": {},
-            "verified": True,
-            "noop_verifies": True,
+            "result": {
+                "verified": True,
+                "noop_verifies": True,
+            },
         },
         "timing": {
             "status": "completed",
             "config": {},
-            "build": {
-                "preprocess_ir_time": 0.5,
-                "opt_time": 1.5,
-                "codegen_time": 2.5,
-                "obj_size": 4096,
+            "result": {
+                "build": {
+                    "preprocess_ir_time": 0.5,
+                    "opt_time": 1.5,
+                    "codegen_time": 2.5,
+                    "obj_size": 4096,
+                },
+                "exec_time": [7, 8, 9],
+                "const_mem_usage": 1,
+                "local_mem_usage": 2,
+                "reg_usage": 3,
             },
-            "exec_time": [7, 8, 9],
-            "const_mem_usage": 1,
-            "local_mem_usage": 2,
-            "reg_usage": 3,
         },
     },
-}
-
-VERIFICATION_BUILD_FIELDS = {
-    "verification_preprocess_ir_time": 1.0,
-    "verification_opt_time": 2.0,
-    "verification_codegen_time": 3.0,
-    "verification_obj_size": 4,
 }
 
 
@@ -255,35 +230,26 @@ class CounterResult(StageResult):
     values: Dict[str, int] = field(default_factory=dict)
     build: Optional[BuildStats] = None
 
-    @classmethod
-    def attribute_name(cls, name):
-        return f"counters_{name}"
-
-
-def _load_flat(data):
-    with pytest.warns(DeprecationWarning, match="flat format"):
-        return ExperimentResult.from_dict(data)
-
 
 def _short_circuited_result():
     verification = VerificationResult(build=BuildStats(opt_time=1.0, obj_size=8))
     return ExperimentResult(
-        [
-            StageOutcome.completed(verification, {"record_build_stats": True}),
-            StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
-        ],
+        {
+            "verification": StageOutcome.completed(verification, {"record_build_stats": True}),
+            "timing": StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
+        },
         chain={"short_circuit": True},
     )
 
 
 def _failed_stage_result():
     return ExperimentResult(
-        [
-            StageOutcome.failed(
+        {
+            "verification": StageOutcome.failed(
                 "verification", "invalid pass pipeline", {"record_build_stats": False}
             ),
-            StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
-        ],
+            "timing": StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
+        },
         chain={"short_circuit": False},
     )
 
@@ -305,18 +271,16 @@ def _failed_stage_result():
         ),
         (
             lambda: ExperimentResult(
-                [VerificationResult(verified=True), CounterResult(values={})]
+                {
+                    "verification": StageOutcome.completed(VerificationResult(verified=True)),
+                    "counters": StageOutcome.completed(CounterResult()),
+                }
             ),
             {"verification": "completed", "counters": "completed"},
         ),
         (
-            lambda: ExperimentResult(error="Worker crashed", failed=True),
+            lambda: ExperimentResult(error="Worker crashed"),
             {},
-        ),
-        (lambda: _load_flat(FLAT_RESULT), {"verification": "completed", "timing": "completed"}),
-        (
-            lambda: _load_flat(dict(FLAT_RESULT, **VERIFICATION_BUILD_FIELDS)),
-            {"verification": "completed", "timing": "completed"},
         ),
     ],
     ids=[
@@ -325,8 +289,6 @@ def _failed_stage_result():
         "failed-stage",
         "other-kind-with-default-values",
         "failed-outside-stages",
-        "flat-dict",
-        "flat-dict-with-verification-build",
     ],
 )
 def test_experiment_result_to_dict_from_dict_roundtrip(make_result, statuses):
@@ -336,19 +298,15 @@ def test_experiment_result_to_dict_from_dict_roundtrip(make_result, statuses):
     assert {kind: entry["status"] for kind, entry in d["stages"].items()} == statuses
     assert list(d["stages"]) == list(statuses)
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        r2 = ExperimentResult.from_dict(d)
+    r2 = ExperimentResult.from_dict(d)
     assert r2 == r
     assert {kind: stage.status for kind, stage in r2.stages.items()} == statuses
 
     if statuses.get("timing") == "completed":
-        assert r2.exec_time is r2.timing.exec_time
-        # to_dict and from_dict copy, so neither side aliases the other.
-        d["stages"]["timing"]["exec_time"].append(-1)
-        r2.to_dict()["stages"]["timing"]["exec_time"].append(-2)
-        assert -1 not in r2.exec_time and -2 not in r2.exec_time
-        assert -1 not in r.exec_time
+        d["stages"]["timing"]["result"]["exec_time"].append(-1)
+        r2.to_dict()["stages"]["timing"]["result"]["exec_time"].append(-2)
+        assert r2.stages["timing"].result.exec_time == [7, 8, 9]
+        assert r.stages["timing"].result.exec_time == [7, 8, 9]
 
 
 @pytest.mark.parametrize(
@@ -370,29 +328,23 @@ def test_experiment_result_nests_each_stage_build_in_its_entry(verification_buil
         reg_usage=3,
     )
     result = ExperimentResult(
-        [verification, timing],
+        {
+            "verification": StageOutcome.completed(verification),
+            "timing": StageOutcome.completed(timing),
+        },
         start_time="2025-01-01T00:00:00",
         end_time="2025-01-01T00:00:01",
         gpu_id=1,
     )
     expected = copy.deepcopy(NESTED_RESULT)
     if verification_build:
-        expected["stages"]["verification"] = {
-            "status": "completed",
-            "config": {},
-            "build": {
-                "preprocess_ir_time": 1.0,
-                "opt_time": 2.0,
-                "codegen_time": 3.0,
-                "obj_size": 4,
-            },
-            "verified": True,
-            "noop_verifies": True,
+        expected["stages"]["verification"]["result"]["build"] = {
+            "preprocess_ir_time": 1.0,
+            "opt_time": 2.0,
+            "codegen_time": 3.0,
+            "obj_size": 4,
         }
-        assert result.verification_opt_time == 2.0
-    else:
-        with pytest.raises(AttributeError, match="record_build_stats=True"):
-            result.verification_opt_time
+    assert result.stages["verification"].result.build == verification_build
     assert result.to_dict() == expected
     assert list(result.to_dict()["stages"]["verification"]) == list(
         expected["stages"]["verification"]
@@ -400,68 +352,43 @@ def test_experiment_result_nests_each_stage_build_in_its_entry(verification_buil
 
 
 @pytest.mark.parametrize(
-    "make_result, executed, failed, failure_message",
+    "make_result, failed, failure_message",
     [
-        (lambda: ExperimentResult([VerificationResult(), TimingResult()]), True, False, ""),
-        (_short_circuited_result, False, False, ""),
-        (_failed_stage_result, False, True, "invalid pass pipeline"),
-        (
-            lambda: ExperimentResult(error="Worker crashed", failed=True),
-            False,
-            True,
-            "Worker crashed",
-        ),
+        (lambda: ExperimentResult.from_dict(NESTED_RESULT), False, ""),
+        (_short_circuited_result, False, ""),
+        (_failed_stage_result, True, "invalid pass pipeline"),
+        (lambda: ExperimentResult(error="Worker crashed"), True, "Worker crashed"),
     ],
     ids=["completed", "short-circuited", "failed-stage", "failed-outside-stages"],
 )
-def test_experiment_result_summarizes_stage_statuses(
-    make_result, executed, failed, failure_message
-):
+def test_experiment_result_summarizes_stage_statuses(make_result, failed, failure_message):
     r = make_result()
-    assert (r.executed, r.failed, r.failure_message) == (executed, failed, failure_message)
-    assert r.error == ("Worker crashed" if not r.stages else "")
-    if r.stages.get("timing", None) and r.stages["timing"].status is not StageStatus.COMPLETED:
-        assert r.timing is None
-        assert (r.exec_time, r.obj_size, r.reg_usage) == ([], 0, 0)
-
-
-def test_experiment_result_from_dict_loads_deprecated_flat_results():
-    r = _load_flat(FLAT_RESULT)
-
-    assert r.verification == VerificationResult(verified=True, noop_verifies=True)
-    assert r.timing == TimingResult(
-        build=BuildStats(
-            preprocess_ir_time=0.5, opt_time=1.5, codegen_time=2.5, obj_size=4096
-        ),
-        exec_time=[7, 8, 9],
-        const_mem_usage=1,
-        local_mem_usage=2,
-        reg_usage=3,
-    )
-    assert (r.verified, r.exec_time, r.opt_time, r.gpu_id) == (True, [7, 8, 9], 1.5, 1)
-    assert r.to_dict() == NESTED_RESULT
-
-    with pytest.raises(TypeError, match="Unknown experiment result fields: runs"):
-        _load_flat(dict(FLAT_RESULT, runs=["verification", "timing"]))
+    assert (r.failed, r.failure_message) == (failed, failure_message)
+    assert r.error == ("Worker crashed" if not r.stages else None)
+    for stage in r.stages.values():
+        if stage.status is not StageStatus.COMPLETED:
+            assert stage.result is None
 
 
 def test_experiment_result_nests_other_stage_kinds_under_their_kind():
     counters = CounterResult(build=BuildStats(obj_size=8), values={"a": 1})
-    d = ExperimentResult([counters]).to_dict()
+    d = ExperimentResult({"counters": StageOutcome.completed(counters)}).to_dict()
     assert d["stages"] == {
         "counters": {
             "status": "completed",
             "config": {},
-            "build": {
-                "preprocess_ir_time": 0.0,
-                "opt_time": 0.0,
-                "codegen_time": 0.0,
-                "obj_size": 8,
+            "result": {
+                "build": {
+                    "preprocess_ir_time": 0.0,
+                    "opt_time": 0.0,
+                    "codegen_time": 0.0,
+                    "obj_size": 8,
+                },
+                "values": {"a": 1},
             },
-            "values": {"a": 1},
         }
     }
-    assert ExperimentResult.from_dict(d).counters_obj_size == 8
+    assert ExperimentResult.from_dict(d).stages["counters"].result == counters
 
     d["stages"]["sampling"] = {"status": "cancelled", "config": {"rate": 2}}
     assert ExperimentResult.from_dict(d).stages["sampling"] == StageOutcome.cancelled(
@@ -475,40 +402,42 @@ def test_experiment_result_nests_other_stage_kinds_under_their_kind():
         ExperimentResult.from_dict(d)
 
 
-@pytest.mark.parametrize(
-    "field_name, taken_by",
-    [
-        ("exec_time", "stage kind 'timing'"),
-        ("noop_verifies", "stage kind 'verification'"),
-        ("gpu_id", "an ExperimentResult field"),
-        ("stages", "the ExperimentResult stage outcomes"),
-    ],
-)
-def test_register_stage_result_rejects_colliding_names(field_name, taken_by):
-    namespace = {"__annotations__": {"kind": ClassVar[str], field_name: int}}
-    namespace.update(kind="clashing", **{field_name: 0})
-    clashing = dataclass(type("ClashingResult", (StageResult,), namespace))
-    with pytest.raises(
-        TypeError, match=rf"'clashing'.*'{field_name}' \({taken_by}\)"
-    ):
-        register_stage_result(clashing)
+@register_stage_result
+@dataclass
+class SharedNamesResult(StageResult):
+    kind: ClassVar[str] = "shared-names"
+    chain: int = 0
+    verified: bool = False
+    exec_time: int = 0
+    status: int = 1
+    config: int = 2
+    error: int = 3
 
-    with pytest.raises(TypeError, match="more than one field to: opt_time"):
 
-        @register_stage_result
-        @dataclass
-        class TwiceResult(StageResult):
-            kind: ClassVar[str] = "twice"
+def test_measurements_are_scoped_to_their_stage():
+    shared = SharedNamesResult(chain=3, verified=False, exec_time=4)
+    result = ExperimentResult(
+        {
+            "verification": StageOutcome.completed(VerificationResult(verified=True)),
+            "timing": StageOutcome.completed(TimingResult(exec_time=[10])),
+            "shared-names": StageOutcome.completed(shared),
+        },
+        chain={"short_circuit": True},
+    )
+    restored = ExperimentResult.from_dict(json.loads(json.dumps(result.to_dict())))
+    assert restored.chain == {"short_circuit": True}
+    assert restored.stages["verification"].result.verified is True
+    assert restored.stages["timing"].result.exec_time == [10]
+    assert restored.stages["shared-names"].result == shared
+    assert not restored.failed
 
-            opt_time: float = 0.0
-            build: Optional[BuildStats] = None
 
-    with pytest.raises(TypeError, match="keys of every stage entry: config, status"):
-
-        @register_stage_result
-        @dataclass
-        class StatusResult(StageResult):
-            kind: ClassVar[str] = "status"
-
-            status: int = 0
-            config: int = 0
+def test_failure_state_tracks_current_outcomes_and_experiment_error():
+    result = ExperimentResult()
+    assert not result.failed
+    result.stages["timing"] = StageOutcome.failed("timing", "profiler failed")
+    assert result.failed
+    result.stages["timing"] = StageOutcome.completed(TimingResult())
+    assert not result.failed
+    result.error = "worker crashed"
+    assert result.failed

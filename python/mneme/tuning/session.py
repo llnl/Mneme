@@ -214,17 +214,21 @@ class CompletedCandidate:
     speedup: Optional[float]
 
 
-def metric_value(result: ExperimentResult, metric: str, iterations: int) -> Optional[float]:
+def _timing_samples(result: ExperimentResult) -> List[int]:
+    timing = result.stages.get("timing")
+    if timing is None or timing.result is None:
+        return []
+    return timing.result.exec_time
+
+
+def metric_value(result: ExperimentResult, metric: str) -> Optional[float]:
     """ Extract the desired metric value from the experiment result.
         Supports metrics: mean, median, min, max of the recorded execution times.
     """
 
-    values = list(result.exec_time or [])
+    values = _timing_samples(result)
     if not values:
         return None
-    
-    if iterations > 0 and len(values) >= iterations:
-        values = values[-iterations:]
     
     if metric == "mean":
         return float(statistics.mean(values))
@@ -257,9 +261,6 @@ def classify_result(result: ExperimentResult) -> str:
     """
     error = result.failure_message.lower()
 
-    if result.verified:
-        return "verified"
-    
     if "invalid" in error and "launch" in error:
         return "invalid_launch"
     
@@ -271,13 +272,16 @@ def classify_result(result: ExperimentResult) -> str:
             return "compile_error"
         return "runtime_error"
     
-    if result.executed:
+    verification = result.stages.get("verification")
+    if (
+        verification is None
+        or verification.result is None
+        or not verification.result.verified
+    ):
         return "failed_verification"
-    
-    if result.failure_message:
+    if not _timing_samples(result):
         return "runtime_error"
-    
-    return "failed_verification"
+    return "verified"
 
 
 def _objective_value(
@@ -665,7 +669,7 @@ class TuningSession:
         baseline_metric: Optional[float],
         error: str,
     ) -> CompletedCandidate:
-        result = ExperimentResult(error=error, failed=True, executed=False)
+        result = ExperimentResult(error=error)
         status = "invalid_config"
         record = self._trial_record(candidate, result, status, None, baseline_metric)
         self.store.append_trial(record)
@@ -682,15 +686,17 @@ class TuningSession:
             Also counts the number of completed trials and their status for reporting purposes.
         """
 
-        best = CompletedCandidate(
-            -1,
-            {"baseline": True},
-            baseline_config,
-            baseline_result,
-            "verified",
-            baseline_metric,
-            1.0,
-        ) if baseline_result.verified and baseline_metric is not None else None
+        best = None
+        if baseline_metric is not None and classify_result(baseline_result) == "verified":
+            best = CompletedCandidate(
+                -1,
+                {"baseline": True},
+                baseline_config,
+                baseline_result,
+                "verified",
+                baseline_metric,
+                1.0,
+            )
         counts: Dict[str, int] = {}
         completed = 0
 
@@ -819,7 +825,7 @@ class TuningSession:
                 result, metric = stored_result_and_metric(loaded.get("result", {}))
 
                 if metric is None:
-                    metric = metric_value(result, self.options.metric, self.options.iterations)
+                    metric = metric_value(result, self.options.metric)
                 return self._checked_baseline(result, metric)
 
         try:
@@ -827,8 +833,8 @@ class TuningSession:
         except Exception as exc:
             if self.options.fail_fast:
                 raise
-            result = ExperimentResult(error=str(exc), failed=True, executed=False)
-        baseline_metric = metric_value(result, self.options.metric, self.options.iterations)
+            result = ExperimentResult(error=str(exc))
+        baseline_metric = metric_value(result, self.options.metric)
         self.store.write_baseline(
             {
                 "config": baseline_config.to_dict(),
@@ -841,7 +847,7 @@ class TuningSession:
     def _checked_baseline(
         self, result: ExperimentResult, metric: Optional[float]
     ) -> Tuple[ExperimentResult, Optional[float]]:
-        if not result.verified or metric is None:
+        if metric is None or classify_result(result) != "verified":
             if self.options.require_verified_baseline:
                 raise BaselineVerificationError("Baseline replay did not verify")
             return result, None
@@ -940,7 +946,13 @@ class TuningSession:
                 self._print(f"  {self.options.metric} time: {baseline_metric:.6g}")
             else:
                 self._print("Baseline did not verify; continuing search.")
-            if baseline_result.noop_verifies:
+            verification = baseline_result.stages.get("verification")
+            noop_verifies = (
+                verification is not None
+                and verification.result is not None
+                and verification.result.noop_verifies
+            )
+            if noop_verifies:
                 print(noop_verifies_warning(self.options.record_id), file=sys.stderr)
 
             best, counts, completed_trials = self._load_resume_best(
@@ -956,7 +968,7 @@ class TuningSession:
                     counts,
                     completed_trials,
                     self.options.trials,
-                    baseline_result.noop_verifies,
+                    noop_verifies,
                 )
                 return 0 if best is not None else EXIT_BASELINE_FAILED
 
@@ -1040,9 +1052,9 @@ class TuningSession:
                     try:
                         result = future.result()
                         if result is None:
-                            result = ExperimentResult(error="Future completed without result", failed=True)
+                            result = ExperimentResult(error="Future completed without result")
                     except Exception as exc:
-                        result = ExperimentResult(error=str(exc), failed=True, executed=False)
+                        result = ExperimentResult(error=str(exc))
                         if self.options.fail_fast:
                             raise
 
@@ -1055,7 +1067,7 @@ class TuningSession:
                         self._banned_layouts.add(self._layout_key(candidate.config))
                     
                     candidate_metric = (
-                        metric_value(result, self.options.metric, self.options.iterations)
+                        metric_value(result, self.options.metric)
                         if status == "verified"
                         else None
                     )
@@ -1108,7 +1120,7 @@ class TuningSession:
                 counts,
                 completed_trials,
                 self.options.trials,
-                baseline_result.noop_verifies,
+                noop_verifies,
             )
         except Exception as exc:
             if self.options.fail_fast:

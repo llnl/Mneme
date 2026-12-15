@@ -46,15 +46,13 @@ By default the chain has two:
 - `verification` builds the kernel, launches it once, and compares the
   device memory with the recording;
 - `timing` builds the kernel without Clang's auto-initialization memsets,
-  launches it `warmup + iterations` times, and measures every launch.
+  launches it `warmup + iterations` times, and reports only the measured iterations.
 
 `mneme replay` prints the result under `"Result"`:
 
 ```json
 {
-  "executed": false,
-  "failed": false,
-  "error": "",
+  "error": null,
   "start_time": "",
   "end_time": "",
   "gpu_id": 0,
@@ -67,8 +65,10 @@ By default the chain has two:
       "config": {
         "record_build_stats": false
       },
-      "verified": false,
-      "noop_verifies": false
+      "result": {
+        "verified": false,
+        "noop_verifies": false
+      }
     },
     "timing": {
       "status": "cancelled",
@@ -93,48 +93,48 @@ stage's `iterations` and `warmup`, and a `status`:
 
 | Status      | Meaning                                                                                       | Other keys                                  |
 | ----------- | --------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| `completed` | The stage ran to the end, even if its result is negative, such as `verified: false`.         | The stage's result fields, and `build` if the stage reports the build it used |
+| `completed` | The stage ran to the end, even if its result is negative, such as `verified: false`.         |  `result`, including `build` when available |
 | `failed`    | The stage raised an error. The stages after it are cancelled.                                 | `error`                                     |
 | `cancelled` | An earlier stage failed, or did not pass in a chain with `short_circuit` set (`--short-circuit`). The stage before the first cancelled one is the one that stopped it. | None                                        |
 
 The verification stage reports `verified` and `noop_verifies`.
 If `noop_verifies` is true, the recorded input already matches the recorded
 output, so even a kernel that does nothing would verify.
-The timing stage reports `exec_time` (one entry per launch, warmup launches
-included), `const_mem_usage`, `local_mem_usage`, `reg_usage`, and the
+The timing stage reports `exec_time` (one entry per measured iteration, excluding
+warmup), `const_mem_usage`, `local_mem_usage`, `reg_usage`, and the
 `build` it timed: `preprocess_ir_time`, `opt_time`, `codegen_time` and
 `obj_size`.
 
-The top-level fields summarize the experiment:
+The top-level `error` is null unless the experiment failed outside a stage,
+for example when a worker process died. In Python, `result.failed` checks
+this field and the status of each stage. A completed verification with
+`verified: false` is a mismatch, so it does not set `result.failed`.
 
-- `executed` is true when every stage completed.
-- `failed` is true when a stage failed or the experiment failed outside any
-  stage, for example when a tuning worker process died. `error` describes
-  only failures outside any stage; such a result has no stage entries and
-  no `chain`, because Mneme cannot tell which stage was running.
-
-`mneme replay` exits with status 1 when the result has `failed: true`, and
-logs the error of a failed stage to standard error.
+`mneme replay` exits with status 1 on an execution error and logs the
+error of a failed stage to standard error.
 During `mneme tune`, a worker process whose stage failed sends its result and
 then exits, because the error may have left the device unusable; a fresh
 worker takes its place. An invalid pass pipeline is the exception, since it
 fails before the device is used.
 
-From Python, `ExperimentResult.stages` maps each stage kind to its outcome
-(`status`, `result`, `error`), and the result fields of
-completed stages can be read directly, as in `result.verified` or
-`result.exec_time`.
-`result.failure_message` gives the error of a failed experiment wherever it
-happened: the top-level `error`, else the error of the failed stage.
+In Python, `ExperimentResult.stages` maps each stage kind to its outcome.
+The outcome contains the stage's status, configuration, error and result.
+Only a completed stage has a result. Failed and cancelled stages have
+`result=None`. When an experiment fails before the chain starts, the stage
+mapping is empty.
 
-!!! warning "Deprecated flat result format"
-    Mneme versions before stage chains wrote the result as one flat
-    dictionary, with keys such as `verified`, `exec_time` and `opt_time` at
-    the top level and no `stages`. `ExperimentResult.from_dict` still loads
-    such results, for example from older tuning databases, and emits a
-    `DeprecationWarning`; a stage counts as completed when any of its keys
-    holds a non-default value. A result saved again is written in the nested
-    format. Support for the flat format will be removed in a future release.
+For a completed default chain, read the measurements from each stage.
+
+```python
+if result.stages and all(stage.result is not None for stage in result.stages.values()):
+    verified = result.stages["verification"].result.verified
+    times = result.stages["timing"].result.exec_time
+    opt_time = result.stages["timing"].result.build.opt_time
+```
+
+`result.failure_message` gives the experiment's top-level error or the error
+of the failed stage. `ExperimentResult.from_dict` requires the nested
+`stages` format shown above.
 
 ## Adding a stage
 
@@ -188,20 +188,24 @@ chain = StageChain(
 
 Stages that ask for the same `BuildVariant` share one build, so this stage
 reuses the timing build. Pass the chain to `BaseExecutor` or
-`AsyncReplayExecutor` as `stage_chain`. Its result appears under its kind:
+`AsyncReplayExecutor` as `stage_chain`. The following excerpt shows the counter stage.
 
 ```json
-"stages": {
-  "verification": {"status": "completed", "config": {...}, "verified": true, "noop_verifies": false},
-  "timing": {"status": "completed", "config": {...}, "build": {...}, "exec_time": [...], ...},
-  "counters": {"status": "completed", "config": {"events": ["SQ_WAVES"]}, "counters": {"SQ_WAVES": 40000}}
+{
+  "stages": {
+    "counters": {
+      "status": "completed",
+      "config": {"events": ["SQ_WAVES"]},
+      "result": {"counters": {"SQ_WAVES": 40000}}
+    }
+  }
 }
 ```
 
-The fields of a completed stage can also be read on the experiment result,
-here as `result.counters`.
-A result field that has the same name as another stage's field or an
-experiment field must be renamed by overriding `StageResult.attribute_name`.
+Read the completed counter stage's measurements with
+`result.stages["counters"].result.counters`.
+Different stages can use the same field names because each stage owns its
+result. The result kind must match the stage kind.
 To report the build a stage used, declare a field
 `build: Optional[BuildStats]` and set it to `artifact.stats`.
 A stage's `config` holds its dataclass fields; override `config()` to report

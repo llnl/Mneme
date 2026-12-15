@@ -4,7 +4,13 @@ import pytest
 
 pytest.importorskip("optuna", reason="tune tests need optuna")
 
-from mneme.mneme_types import ExperimentResult, dim3
+from mneme.mneme_types import (
+    ExperimentResult,
+    StageOutcome,
+    TimingResult,
+    VerificationResult,
+    dim3,
+)
 from mneme.tuning import session as tune_session
 from mneme.tuning.session import TuneOptions, TuningSession
 
@@ -41,12 +47,19 @@ class DoneFuture:
         return self._result
 
 
+def make_result(samples):
+    return ExperimentResult(stages={
+        "verification": StageOutcome.completed(VerificationResult(verified=True)),
+        "timing": StageOutcome.completed(TimingResult(exec_time=samples)),
+    })
+
+
 class FakeExecutor:
     def __init__(self, *args, **kwargs):
         self.submitted = []
 
     def evaluate(self, config):
-        return ExperimentResult(verified=True, executed=True, exec_time=[100, 100, 100])
+        return make_result([100, 100, 100])
 
     def submit(self, config):
         self.submitted.append(config)
@@ -56,7 +69,7 @@ class FakeExecutor:
             samples = [80, 80, 80]
         else:
             samples = [90, 90, 90]
-        return DoneFuture(ExperimentResult(verified=True, executed=True, exec_time=samples))
+        return DoneFuture(make_result(samples))
 
     def shutdown(self):
         pass
@@ -98,7 +111,7 @@ def test_tuning_session_writes_core_artifacts(monkeypatch, tmp_path):
     assert TuningSession(opts).run() == 0
 
     baseline = json.loads((tmp_path / "baseline.json").read_text())
-    assert baseline["result"]["stages"]["verification"]["verified"] is True
+    assert baseline["result"]["stages"]["verification"]["result"]["verified"] is True
     assert baseline["result"]["metric"] == 100
 
     trials = [

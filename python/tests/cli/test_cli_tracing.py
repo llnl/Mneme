@@ -31,9 +31,8 @@ def test_replay_and_tuning_host_trace(recorded_execution, tmp_path):
     trace_dir = tmp_path / "replay-traces"
     enabled = run_python(args, trace_dir)
     for report in (disabled, enabled):
-        assert report["Result"]["stages"]["verification"]["verified"]
-        assert report["Result"]["executed"]
-        assert len(report["Result"]["stages"]["timing"]["exec_time"]) == 4
+        assert report["Result"]["stages"]["verification"]["result"]["verified"]
+        assert len(report["Result"]["stages"]["timing"]["result"]["exec_time"]) == 2
     assert disabled["Replay-config"] == enabled["Replay-config"]
     
     path, = trace_dir.glob("*.json")
@@ -57,6 +56,7 @@ import sys
 from pathlib import Path
 from mneme import cli  # Select the CLI's spawn multiprocessing context.
 from mneme.async_executor import AsyncReplayExecutor
+from mneme.replay_stages import default_stage_chain
 from mneme.mneme_types import ExperimentConfiguration
 from mneme.recorded_execution import RecordedExecution
 
@@ -68,17 +68,23 @@ if __name__ == "__main__":
         grid=kernel.grid_dim, block=kernel.block_dim,
         shared_mem=kernel.shared_mem, passes="default<O0>",
     )
-    executor = AsyncReplayExecutor(Path(sys.argv[1]), record_id, 2, sys.argv[2], 1, warmup=1)
+    executor = AsyncReplayExecutor(
+        Path(sys.argv[1]), record_id, sys.argv[2], 1,
+        stage_chain=default_stage_chain(iterations=2, warmup=1),
+    )
     try:
         results = [executor.submit(config).result(timeout=30) for _ in range(2)]
-        assert all(result is not None and result.verified for result in results)
-        print(json.dumps([len(result.exec_time) for result in results]))
+        assert all(
+            result is not None and result.stages["verification"].result.verified
+            for result in results
+        )
+        print(json.dumps([len(result.stages["timing"].result.exec_time) for result in results]))
     finally:
         executor.shutdown()
         """, str(recorded_execution), str(logs),
     ], trace_dir)
     
-    assert report == [3, 3]
+    assert report == [2, 2]
     
     # make sure the trace actually gets written and contains the expected events
     path, = trace_dir.glob("*.json")

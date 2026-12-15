@@ -24,7 +24,7 @@ StageChain, default_stage_chain:
 
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Dict, Iterator, Optional, Tuple
 
 from mneme import tracing
@@ -35,6 +35,7 @@ from mneme.mneme_logging import logger
 from mneme.mneme_types import (
     BuildStats,
     ExperimentConfiguration,
+    ExperimentResult,
     StageOutcome,
     StageResult,
     TimingResult,
@@ -289,8 +290,8 @@ class TimingStage(ReplayStage):
     """
     Time ``warmup + iterations`` launches of the kernel and read its resource usage.
 
-    The kernel is built with Clang's auto-init memsets removed. Every launch is
-    timed, warmup launches included.
+    The kernel is built with Clang's auto-init memsets removed. Only measurements after
+    warmup are returned.
 
     Attributes
     ----------
@@ -316,7 +317,7 @@ class TimingStage(ReplayStage):
                 kernel.launch(launches)
             return TimingResult(
                 build=artifact.stats,
-                exec_time=timer.measurements,
+                exec_time=timer.measurements[self.warmup:launches],
                 reg_usage=kernel.reg_usage,
                 const_mem_usage=kernel.const_mem,
                 local_mem_usage=kernel.local_mem,
@@ -325,26 +326,11 @@ class TimingStage(ReplayStage):
 
 @dataclass
 class ChainOutcome:
-    """
-    What executing a stage chain produced.
+    """The portable result and the local resources needed by the executor."""
 
-    Attributes
-    ----------
-    stages : dict of str to StageOutcome
-        The outcome of every stage of the chain, by kind, in chain order.
-    errors : dict of str to Exception
-        The exception each failed stage raised, by kind.
-    last_artifact : BuildArtifact or None
-        The build used by the last stage that built the kernel, or ``None``
-        when no stage did.
-    chain : dict
-        The settings of the chain itself (see :meth:`StageChain.config`).
-    """
-
-    stages: Dict[str, StageOutcome]
-    last_artifact: Optional[BuildArtifact]
-    chain: Dict[str, Any]
-    errors: Dict[str, Exception] = field(default_factory=dict)
+    result: ExperimentResult
+    last_artifact: Optional[BuildArtifact] = None
+    exception: Optional[Exception] = None
 
 
 @dataclass(frozen=True)
@@ -390,19 +376,25 @@ class StageChain:
         """The settings of the chain itself, recorded with each experiment result."""
         return {"short_circuit": self.short_circuit}
 
-    def execute(self, experiment: ReplayExperiment) -> ChainOutcome:
-        outcomes: Dict[str, StageOutcome] = {}
-        errors: Dict[str, Exception] = {}
-        stopped = False
-        for position, stage in enumerate(self.stages):
-            if stopped:
-                outcomes[stage.kind] = StageOutcome.cancelled(
-                    stage.kind, stage.config()
+    def _execute_stage(
+        self, stage: ReplayStage, experiment: ReplayExperiment, config: Dict[str, Any]
+    ) -> Tuple[StageOutcome, bool]:
+        with tracing.span(f"execution.{stage.kind}", lambda: config):
+            result = stage.execute(experiment)
+            if result.kind != stage.kind:
+                raise ValueError(
+                    f"Stage {stage.kind!r} returned a result of kind {result.kind!r}"
                 )
-                continue
+            stop = self.short_circuit and not stage.passed(result)
+            return StageOutcome.completed(result, config), stop
+
+    def execute(self, experiment: ReplayExperiment) -> ChainOutcome:
+        result = ExperimentResult(chain=self.config())
+        exception = None
+        for position, stage in enumerate(self.stages):
+            config = stage.config()
             try:
-                with tracing.span(f"execution.{stage.kind}", stage.config):
-                    result = stage.execute(experiment)
+                outcome, stopped = self._execute_stage(stage, experiment, config)
             except Exception as error:
                 logger.error(
                     f"The {stage.kind} stage of record "
@@ -410,26 +402,28 @@ class StageChain:
                     f"{experiment.config} failed: {error!r}"
                 )
                 logger.debug("Traceback of the failed stage:", exc_info=True)
-                errors[stage.kind] = error
-                outcomes[stage.kind] = StageOutcome.failed(
-                    stage.kind, str(error) or type(error).__name__, stage.config()
+                exception = error
+                outcome = StageOutcome.failed(
+                    stage.kind, str(error) or type(error).__name__, config
                 )
                 stopped = True
+            result.stages[stage.kind] = outcome
+            if not stopped:
                 continue
-            outcomes[stage.kind] = StageOutcome.completed(result, stage.config())
-            if self.short_circuit and not stage.passed(result):
-                stopped = True
-                cancelled = [later.kind for later in self.stages[position + 1 :]]
-                if cancelled:
-                    logger.warning(
-                        f"The {stage.kind} stage of record "
-                        f"{experiment.executor.record_id} under config "
-                        f"{experiment.config} did not pass. "
-                        f"Cancelling: {', '.join(cancelled)}."
-                    )
-        return ChainOutcome(
-            outcomes, experiment.most_recent_artifact, self.config(), errors
-        )
+
+            remaining = self.stages[position + 1 :]
+            for later in remaining:
+                result.stages[later.kind] = StageOutcome.cancelled(later.kind, later.config())
+            if remaining and exception is None:
+                cancelled = [later.kind for later in remaining]
+                logger.warning(
+                    f"The {stage.kind} stage of record "
+                    f"{experiment.executor.record_id} under config "
+                    f"{experiment.config} did not pass. "
+                    f"Cancelling: {', '.join(cancelled)}."
+                )
+            break
+        return ChainOutcome(result, experiment.most_recent_artifact, exception)
 
 
 def default_stage_chain(

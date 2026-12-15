@@ -276,8 +276,8 @@ def test_trace_pipeline_covers_stages_and_preserves_execution(
         config = mod.ExperimentConfiguration()
         outcome = executor.execute(config, mod.parse_assembly(""))
 
-    assert outcome.stages["verification"].result.verified is verified
-    assert outcome.stages["timing"].status is StageStatus.COMPLETED
+    assert outcome.result.stages["verification"].result.verified is verified
+    assert outcome.result.stages["timing"].status is StageStatus.COMPLETED
     assert calls == ["default<O3>", "codegen"]
     assert [call[-1] for call in function.profile_calls] == [1, 5]
     names = {event["name"] for event in events}
@@ -318,15 +318,16 @@ def test_failed_stage_is_recorded_traced_and_cancels_later_stages(monkeypatch):
 
     monkeypatch.setattr(executor, "build", fail)
     outcome = executor.execute(mod.ExperimentConfiguration(), mod.parse_assembly(""))
-    assert outcome.stages == {
+    assert outcome.result.stages == {
         "verification": StageOutcome.failed(
             "verification", "build failed", {"record_build_stats": False}
         ),
         "timing": StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
     }
     assert outcome.last_artifact is None
-    result = mod.ExperimentResult(outcome.stages.values())
-    assert (result.executed, result.failed, result.error) == (False, True, "")
+    assert isinstance(outcome.exception, RuntimeError)
+    assert outcome.result.failed
+    assert outcome.result.error is None
     stage, = [e for e in events if e["name"] == "execution.verification"]
     assert stage["args"]["error"] == "RuntimeError"
     assert "execution.timing" not in {e["name"] for e in events}
@@ -720,7 +721,7 @@ def test_stages_record_resource_usage_and_noop_verifies(monkeypatch, record_buil
     verification = VerificationStage(record_build_stats=record_build_stats).execute(
         experiment
     )
-    TimingStage(iterations=1, warmup=0).execute(experiment)
+    assert TimingStage(iterations=1, warmup=0).execute(experiment).exec_time == [0]
     timing = TimingStage(iterations=5, warmup=2).execute(experiment)
 
     # The purge changed the IR, so each variant is built once per experiment;
@@ -733,7 +734,7 @@ def test_stages_record_resource_usage_and_noop_verifies(monkeypatch, record_buil
     assert verification.noop_verifies is True
     expected_build = BuildStats(obj_size=999) if record_build_stats else None
     assert verification.build == expected_build
-    assert timing.exec_time == list(range(7))
+    assert timing.exec_time == list(range(2, 7))
     assert timing.build.obj_size == 999
     assert timing.reg_usage == device_func.reg_usage
     assert timing.const_mem_usage == device_func.const_mem
@@ -796,16 +797,16 @@ def test_execute_orchestrates_verification_and_timing_stages(
         outcome = executor.execute(mod.ExperimentConfiguration(), ir)
 
     timed = verified or not short_circuit
-    assert outcome.chain == {"short_circuit": short_circuit}
-    assert outcome.stages["verification"].config == {"record_build_stats": False}
-    assert outcome.stages["verification"].result.verified is verified
-    assert (outcome.stages["timing"].status is StageStatus.COMPLETED) is timed
+    assert outcome.result.chain == {"short_circuit": short_circuit}
+    assert outcome.result.stages["verification"].config == {"record_build_stats": False}
+    assert outcome.result.stages["verification"].result.verified is verified
+    assert (outcome.result.stages["timing"].status is StageStatus.COMPLETED) is timed
     if not timed:
-        assert outcome.stages["timing"] == StageOutcome.cancelled(
+        assert outcome.result.stages["timing"] == StageOutcome.cancelled(
             "timing", {"iterations": 3, "warmup": 2}
         )
     else:
-        assert outcome.stages["timing"].config == {"iterations": 3, "warmup": 2}
+        assert outcome.result.stages["timing"].config == {"iterations": 3, "warmup": 2}
     assert len(builds) == (2 if has_auto_init and timed else 1)
 
     verification_ir, verification_buffer = builds[0]
@@ -815,7 +816,7 @@ def test_execute_orchestrates_verification_and_timing_stages(
     if timed:
         timing_ir, timing_buffer = builds[-1]
         assert '!"auto-init"' not in str(timing_ir)
-        assert outcome.stages["timing"].result.build.obj_size == timing_buffer.get_size()
+        assert outcome.result.stages["timing"].result.build.obj_size == timing_buffer.get_size()
         expected_loads.append(timing_buffer)
         expected_launches.append(5)
     assert loaded == expected_loads
@@ -835,6 +836,26 @@ def test_execute_orchestrates_verification_and_timing_stages(
 def test_stage_chain_rejects_empty_or_repeated_kinds(stages, message):
     with pytest.raises(ValueError, match=message):
         replay_stages.StageChain(stages)
+
+
+def test_stage_chain_rejects_mismatched_result_kind():
+    @dataclass(frozen=True)
+    class BrokenStage(replay_stages.ReplayStage):
+        kind = "custom"
+
+        def execute(self, experiment):
+            return TimingResult()
+
+    experiment = types.SimpleNamespace(
+        executor=types.SimpleNamespace(record_id="rid"), config={}, most_recent_artifact=None
+    )
+    chain = replay_stages.StageChain((BrokenStage(), TimingStage()))
+    outcome = chain.execute(experiment)
+
+    assert isinstance(outcome.exception, ValueError)
+    assert outcome.result.stages["custom"].status is StageStatus.FAILED
+    assert "returned a result of kind 'timing'" in outcome.result.failure_message
+    assert outcome.result.stages["timing"].status is StageStatus.CANCELLED
 
 
 def test_executor_registers_pass_plugins_after_its_own(monkeypatch, tmp_path):
@@ -880,12 +901,13 @@ def test_tuneworker_process_payload_sets_timestamps_and_gpu_id(monkeypatch):
 
     def fake_execute(self, cfg, ir_mod):
         return replay_stages.ChainOutcome(
-            {
-                "verification": StageOutcome.completed(VerificationResult()),
-                "timing": StageOutcome.completed(TimingResult()),
-            },
-            None,
-            {"short_circuit": False},
+            mod.ExperimentResult(
+                stages={
+                    "verification": StageOutcome.completed(VerificationResult()),
+                    "timing": StageOutcome.completed(TimingResult()),
+                },
+                chain={"short_circuit": False},
+            )
         )
 
     monkeypatch.setattr(mod.BaseExecutor, "execute", fake_execute, raising=True)
@@ -895,7 +917,7 @@ def test_tuneworker_process_payload_sets_timestamps_and_gpu_id(monkeypatch):
     assert res.gpu_id == 2
     assert res.start_time != ""
     assert res.end_time != ""
-    assert res.executed is True
+    assert not res.failed
 
 
 @pytest.mark.parametrize(
@@ -944,8 +966,7 @@ def test_tuneworker_process_payload_reports_failed_stage(
         )
 
     assert res.failed is True
-    assert res.executed is False
-    assert res.error == ""
+    assert res.error is None
     assert "unknown pass name 'defualt<O3>'" in res.stages["verification"].error
     assert res.stages["timing"].status is StageStatus.CANCELLED
     assert classify_result(res) == status
@@ -996,7 +1017,9 @@ def test_tuneworker_run_process_and_terminate(
 
         def process_payload(self, ir_module, config):
             process_ir_names.append(ir_module.name)
-            return mod.ExperimentResult(executed=True, verified=True)
+            return mod.ExperimentResult(
+                stages={"verification": StageOutcome.completed(VerificationResult(verified=True))}
+            )
 
     # Replace TuneWorker constructor used inside run()
     monkeypatch.setattr(

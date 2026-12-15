@@ -595,11 +595,10 @@ class TuneWorker(BaseExecutor):
         """
         start_time = datetime.now(timezone.utc).isoformat()
         outcome = self.execute(config, ir_module)
-        self.needs_fresh_process = any(
-            not isinstance(error, self._HOST_SIDE_ERRORS)
-            for error in outcome.errors.values()
+        self.needs_fresh_process = outcome.exception is not None and not isinstance(
+            outcome.exception, self._HOST_SIDE_ERRORS
         )
-        result = ExperimentResult(outcome.stages.values(), chain=outcome.chain)
+        result = outcome.result
         result.start_time = start_time
         result.end_time = datetime.now(timezone.utc).isoformat()
         result.gpu_id = self.device_id
