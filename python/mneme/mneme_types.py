@@ -437,8 +437,6 @@ class ExperimentResult:
 
     stages: Dict[str, StageOutcome] = field(default_factory=dict)
     error: Optional[str] = None
-    start_time: str = ""
-    end_time: str = ""
     gpu_id: int = 0
     chain: Optional[Dict[str, Any]] = None
 
@@ -473,8 +471,6 @@ class ExperimentResult:
         """Serialize metadata and outcomes in chain order."""
         data = {
             "error": self.error,
-            "start_time": self.start_time,
-            "end_time": self.end_time,
             "gpu_id": self.gpu_id,
             "stages": {kind: stage.to_dict() for kind, stage in self.stages.items()},
         }

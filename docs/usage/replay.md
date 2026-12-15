@@ -53,8 +53,6 @@ By default the chain has two:
 ```json
 {
   "error": null,
-  "start_time": "",
-  "end_time": "",
   "gpu_id": 0,
   "chain": {
     "short_circuit": true

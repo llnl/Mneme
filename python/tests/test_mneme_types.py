@@ -190,8 +190,6 @@ def test_experiment_configuration_hash_deterministic_across_dict_key_order():
 
 NESTED_RESULT = {
     "error": None,
-    "start_time": "2025-01-01T00:00:00",
-    "end_time": "2025-01-01T00:00:01",
     "gpu_id": 1,
     "stages": {
         "verification": {
@@ -332,8 +330,6 @@ def test_experiment_result_nests_each_stage_build_in_its_entry(verification_buil
             "verification": StageOutcome.completed(verification),
             "timing": StageOutcome.completed(timing),
         },
-        start_time="2025-01-01T00:00:00",
-        end_time="2025-01-01T00:00:01",
         gpu_id=1,
     )
     expected = copy.deepcopy(NESTED_RESULT)

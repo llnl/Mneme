@@ -884,7 +884,7 @@ def test_executor_rejects_missing_pass_plugin(monkeypatch, tmp_path):
         mod.BaseExecutor(record_db="x", record_id="rid", pass_plugins=[str(missing)])
 
 
-def test_tuneworker_process_payload_sets_timestamps_and_gpu_id(monkeypatch):
+def test_tuneworker_process_payload_sets_gpu_id(monkeypatch):
     mod = _reload_executor_module(monkeypatch)
 
     kernel = FakeKernelDescr()
@@ -915,8 +915,6 @@ def test_tuneworker_process_payload_sets_timestamps_and_gpu_id(monkeypatch):
     res = worker.process_payload(FakeModule("root"), mod.ExperimentConfiguration())
 
     assert res.gpu_id == 2
-    assert res.start_time != ""
-    assert res.end_time != ""
     assert not res.failed
 
 

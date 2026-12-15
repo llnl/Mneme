@@ -143,8 +143,6 @@ The output will be similar to:
   },
   "Result": {
     "error": null,
-    "start_time": "",
-    "end_time": "",
     "gpu_id": 0,
     "chain": {
       "short_circuit": false

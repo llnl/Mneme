@@ -31,7 +31,6 @@ TuneWorker:
 
 import os
 import time
-from datetime import datetime, timezone
 from multiprocessing import Event, Queue
 from pathlib import Path
 from typing import Optional, Sequence, Tuple
@@ -589,18 +588,14 @@ class TuneWorker(BaseExecutor):
         Returns
         -------
         ExperimentResult
-            The outcome of every stage, with start and end timestamps (ISO 8601,
-            UTC) and the GPU id. A stage that raises, e.g. on an invalid pass
-            pipeline, is reported as failed instead of raising.
+            The outcome of every stage and the GPU ID. If a stage raises, the
+            result records the failure and its error message.
         """
-        start_time = datetime.now(timezone.utc).isoformat()
         outcome = self.execute(config, ir_module)
         self.needs_fresh_process = outcome.exception is not None and not isinstance(
             outcome.exception, self._HOST_SIDE_ERRORS
         )
         result = outcome.result
-        result.start_time = start_time
-        result.end_time = datetime.now(timezone.utc).isoformat()
         result.gpu_id = self.device_id
         return result
 
