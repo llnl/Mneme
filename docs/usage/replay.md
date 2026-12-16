@@ -54,7 +54,7 @@ By default the chain has two:
 {
   "error": null,
   "gpu_id": 0,
-  "chain": {
+  "chain_config": {
     "short_circuit": true
   },
   "stages": {
@@ -82,9 +82,9 @@ By default the chain has two:
 This replay used `--short-circuit` with a kernel that does not reproduce the
 recorded output, so verification stopped the chain.
 
-`chain` holds the settings of the chain itself: `short_circuit` is true when
-a stage that did not pass, such as a failed verification, cancels the stages
-after it.
+`chain_config` holds settings that apply to the entire chain. When
+`short_circuit` is true, a stage that does not pass cancels the remaining
+stages.
 `stages` has one entry per stage of the chain, in chain order.
 Each entry has the stage's settings under `config`, such as the timing
 stage's `iterations` and `warmup`, and a `status`:

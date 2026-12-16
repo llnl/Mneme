@@ -838,7 +838,7 @@ def test_execute_orchestrates_verification_and_timing_stages(
 
     assert outcome.result.gpu_id == 3
     timed = verified or not short_circuit
-    assert outcome.result.chain == {"short_circuit": short_circuit}
+    assert outcome.result.chain_config == {"short_circuit": short_circuit}
     assert outcome.result.stages["verification"].config == {"record_build_stats": False}
     assert outcome.result.stages["verification"].result.verified is verified
     assert (outcome.result.stages["timing"].status is StageStatus.COMPLETED) is timed

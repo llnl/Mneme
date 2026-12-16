@@ -236,7 +236,7 @@ def _short_circuited_result():
             "verification": StageOutcome.completed(verification, {"record_build_stats": True}),
             "timing": StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
         },
-        chain={"short_circuit": True},
+        chain_config={"short_circuit": True},
     )
 
 
@@ -248,7 +248,7 @@ def _failed_stage_result():
             ),
             "timing": StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
         },
-        chain={"short_circuit": False},
+        chain_config={"short_circuit": False},
     )
 
 
@@ -402,7 +402,7 @@ def test_experiment_result_nests_other_stage_kinds_under_their_kind():
 @dataclass
 class SharedNamesResult(StageResult):
     kind: ClassVar[str] = "shared-names"
-    chain: int = 0
+    chain_config: int = 0
     verified: bool = False
     exec_time: int = 0
     status: int = 1
@@ -411,17 +411,17 @@ class SharedNamesResult(StageResult):
 
 
 def test_measurements_are_scoped_to_their_stage():
-    shared = SharedNamesResult(chain=3, verified=False, exec_time=4)
+    shared = SharedNamesResult(chain_config=3, verified=False, exec_time=4)
     result = ExperimentResult(
         {
             "verification": StageOutcome.completed(VerificationResult(verified=True)),
             "timing": StageOutcome.completed(TimingResult(exec_time=[10])),
             "shared-names": StageOutcome.completed(shared),
         },
-        chain={"short_circuit": True},
+        chain_config={"short_circuit": True},
     )
     restored = ExperimentResult.from_dict(json.loads(json.dumps(result.to_dict())))
-    assert restored.chain == {"short_circuit": True}
+    assert restored.chain_config == {"short_circuit": True}
     assert restored.stages["verification"].result.verified is True
     assert restored.stages["timing"].result.exec_time == [10]
     assert restored.stages["shared-names"].result == shared

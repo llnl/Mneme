@@ -407,7 +407,9 @@ class StageChain:
             return StageOutcome.completed(result, config), stop
 
     def execute(self, experiment: ReplayExperiment) -> ChainOutcome:
-        result = ExperimentResult(gpu_id=experiment.executor.device_id, chain=self.config())
+        result = ExperimentResult(
+            gpu_id=experiment.executor.device_id, chain_config=self.config()
+        )
         exception = None
         for position, stage in enumerate(self.stages):
             config = stage.config()

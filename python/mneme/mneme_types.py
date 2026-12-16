@@ -438,7 +438,7 @@ class ExperimentResult:
     stages: Dict[str, StageOutcome] = field(default_factory=dict)
     error: Optional[str] = None
     gpu_id: int = 0
-    chain: Optional[Dict[str, Any]] = None
+    chain_config: Optional[Dict[str, Any]] = None
 
     @property
     def failed(self) -> bool:
@@ -474,6 +474,6 @@ class ExperimentResult:
             "gpu_id": self.gpu_id,
             "stages": {kind: stage.to_dict() for kind, stage in self.stages.items()},
         }
-        if self.chain is not None:
-            data["chain"] = copy.deepcopy(self.chain)
+        if self.chain_config is not None:
+            data["chain_config"] = copy.deepcopy(self.chain_config)
         return data

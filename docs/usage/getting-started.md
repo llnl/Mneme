@@ -144,7 +144,7 @@ The output will be similar to:
   "Result": {
     "error": null,
     "gpu_id": 0,
-    "chain": {
+    "chain_config": {
       "short_circuit": false
     },
     "stages": {
@@ -199,7 +199,7 @@ The output will be similar to:
     A replay executes a chain of stages, and `stages` has one entry per stage
     with its settings under `config` and its `status`: `completed`, `failed`
     (with the stage's `error`), or `cancelled`, when an earlier stage failed
-    or stopped the chain. `chain` holds the settings of the chain itself.
+    or stopped the chain. `chain_config` holds the settings of the chain itself.
     Each completed stage stores its measurements under `result`.
     `verified` says whether the replayed kernel reproduced the recorded
     output. If `noop_verifies` is true, the recorded input already matches
