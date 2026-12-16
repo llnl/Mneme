@@ -675,6 +675,45 @@ def test_prepare_and_build_measure_stages_and_obj_size(monkeypatch, purge_autoin
     assert spy == {"pre": 1, "opt": 1, "cg": 1}
 
 
+@pytest.mark.parametrize("timing_first", [False, True])
+@pytest.mark.parametrize("purge_changed", [False, True])
+def test_build_reuse_in_either_order(timing_first, purge_changed):
+    preparations = []
+    builds = []
+
+    def prepare_ir(config, root_ir, purge_autoinit):
+        preparations.append(purge_autoinit)
+        return replay_stages.PreparedIR(
+            root_ir.clone(), 0.0, purge_changed=purge_autoinit and purge_changed
+        )
+
+    def build(config, prepared):
+        builds.append(prepared)
+        return BuildArtifact(prepared.ir_module, FakeMemBuffer(), BuildStats())
+
+    executor = types.SimpleNamespace(prepare_ir=prepare_ir, build=build)
+    experiment = replay_stages.ReplayExperiment(
+        executor, replay_stages.ExperimentConfiguration(), FakeModule()
+    )
+    first = replay_stages.BuildVariant(purge_autoinit=timing_first)
+    second = replay_stages.BuildVariant(purge_autoinit=not timing_first)
+
+    a = experiment.build(first)
+    assert builds[0].purge_changed == (purge_changed and timing_first)
+    assert len(builds) == 1
+    b = experiment.build(second)
+    if purge_changed:
+        assert a is not b
+        assert builds[1].purge_changed == (not timing_first)
+    else:
+        assert a is b
+    assert experiment.build(first) is a
+    assert experiment.most_recent_artifact is a
+    assert experiment.build(second) is b
+    assert preparations == ([True, False] if purge_changed else [True])
+    assert len(builds) == (2 if purge_changed else 1)
+
+
 @pytest.mark.parametrize("record_build_stats", [False, True])
 def test_stages_record_resource_usage_and_noop_verifies(monkeypatch, record_build_stats):
     mod = _reload_executor_module(monkeypatch)

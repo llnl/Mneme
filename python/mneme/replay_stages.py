@@ -139,6 +139,48 @@ class LoadedKernel:
         return self._function.local_mem
 
 
+class BuildCache:
+    """Reuse compiled kernels within one experiment configuration."""
+
+    def __init__(
+        self,
+        executor: "BaseExecutor",
+        config: ExperimentConfiguration,
+        root_ir: ModuleRef,
+    ):
+        self.executor = executor
+        self.config = config
+        self.root_ir = root_ir
+        self._artifacts: Dict[BuildVariant, BuildArtifact] = {}
+        self._purged_ir: Optional[PreparedIR] = None
+
+    def get_or_build(self, variant: BuildVariant) -> BuildArtifact:
+        if variant in self._artifacts:
+            return self._artifacts[variant]
+
+        if self._purged_ir is None:
+            self._purged_ir = self.executor.prepare_ir(
+                self.config, self.root_ir, purge_autoinit=True
+            )
+
+        if not self._purged_ir.purge_changed:
+            artifact = self.executor.build(self.config, self._purged_ir)
+            self._artifacts[BuildVariant(purge_autoinit=True)] = artifact
+            self._artifacts[BuildVariant(purge_autoinit=False)] = artifact
+            return artifact
+
+        if variant.purge_autoinit:
+            prepared = self._purged_ir
+        else:
+            prepared = self.executor.prepare_ir(
+                self.config, self.root_ir, purge_autoinit=False
+            )
+
+        artifact = self.executor.build(self.config, prepared)
+        self._artifacts[variant] = artifact
+        return artifact
+
+
 class ReplayExperiment:
     """
     One configuration of one recorded kernel, as seen by the stages of a chain.
@@ -156,8 +198,7 @@ class ReplayExperiment:
         self.executor = executor
         self.config = config
         self.root_ir = root_ir
-        self._artifacts: Dict[BuildVariant, BuildArtifact] = {}
-        self._purged: Optional[PreparedIR] = None
+        self._cache = BuildCache(executor, config, root_ir)
         self.most_recent_artifact: Optional[BuildArtifact] = None
 
     @property
@@ -170,32 +211,9 @@ class ReplayExperiment:
 
     def build(self, variant: BuildVariant) -> BuildArtifact:
         """Return the build for ``variant``, building it on first request."""
-        variant = self._variant_sharing_build(variant)
-        artifact = self._artifacts.get(variant)
-        if artifact is None:
-            artifact = self.executor.build(self.config, self._prepare(variant))
-            self._artifacts[variant] = artifact
+        artifact = self._cache.get_or_build(variant)
         self.most_recent_artifact = artifact
         return artifact
-
-    def _variant_sharing_build(self, variant: BuildVariant) -> BuildVariant:
-        """The variant whose build ``variant`` uses: the purged one when purging changes nothing."""
-        if variant.purge_autoinit or self._purged_ir().purge_changed:
-            return variant
-        return BuildVariant(purge_autoinit=True)
-
-    def _prepare(self, variant: BuildVariant) -> PreparedIR:
-        if variant.purge_autoinit:
-            return self._purged_ir()
-        return self.executor.prepare_ir(self.config, self.root_ir, purge_autoinit=False)
-
-    def _purged_ir(self) -> PreparedIR:
-        """The preprocessed IR with auto-init removed, prepared on first request."""
-        if self._purged is None:
-            self._purged = self.executor.prepare_ir(
-                self.config, self.root_ir, purge_autoinit=True
-            )
-        return self._purged
 
     @contextmanager
     def load(self, artifact: BuildArtifact) -> Iterator[LoadedKernel]:
