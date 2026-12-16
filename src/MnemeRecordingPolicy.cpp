@@ -8,6 +8,10 @@
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
 
+extern "C" bool mneme_recording_enabled() {
+  return mneme::RecordingPolicy::get().isRecordingEnabledForCurrentRank();
+}
+
 namespace mneme {
 namespace {
 

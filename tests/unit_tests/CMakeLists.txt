@@ -66,6 +66,21 @@ add_test(NAME Serialize::Globals COMMAND SerializeGlobals)
 BUILD_UNIT_TEST("SerializeBlob" SerializeBlob.cpp)
 add_test(NAME Serialize::Blob COMMAND SerializeBlob)
 
+add_executable(RecordingEnabled RecordingEnabled.cpp)
+target_link_libraries(RecordingEnabled PRIVATE mnemert)
+add_dependencies(RecordingEnabled record)
+add_test(NAME RecordingEnabled::Unloaded COMMAND RecordingEnabled disabled)
+add_test(NAME RecordingEnabled::Excluded COMMAND RecordingEnabled disabled)
+add_test(NAME RecordingEnabled::Included COMMAND RecordingEnabled enabled)
+set_tests_properties(RecordingEnabled::Unloaded PROPERTIES ENVIRONMENT "LD_PRELOAD=")
+set_tests_properties(RecordingEnabled::Excluded PROPERTIES
+  ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:record>;FLUX_TASK_RANK=1;MNEME_RECORD_RANKS=0")
+set_tests_properties(RecordingEnabled::Included PROPERTIES
+  ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:record>;FLUX_TASK_RANK=1;MNEME_RECORD_RANKS=1")
+
+BUILD_UNIT_TEST("NamedViews" NamedViews.cpp)
+add_test(NAME Serialize::NamedViews COMMAND NamedViews)
+
 BUILD_UNIT_TEST("ReadWriteSnapshot" ReadWriteSnapshot.cpp)
 add_test(NAME Serialize::RWSnapshot COMMAND ReadWriteSnapshot)
 

@@ -48,6 +48,13 @@ public:
       delete old;
   }
 
+  void unnameView(const std::string &Name) { Backend->unnameView(Name); }
+
+  void nameView(const void *Ptr, std::optional<size_t> Bytes,
+                BuiltinDType DType, std::string Name) {
+    Backend->nameView(Ptr, Bytes, DType, std::move(Name));
+  }
+
   bool setMetadataForPointer(const void *ptr, Metadata md) {
     return Backend->setMetadataForPointer(ptr, std::move(md));
   }

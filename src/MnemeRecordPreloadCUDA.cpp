@@ -157,6 +157,16 @@ cudaError_t __proteus_launch_kernel(void *Kernel, dim3 GridDim, dim3 BlockDim,
                               static_cast<cudaStream_t>(Stream));
 }
 
+void mneme_unname_view(const std::string &Name) {
+  MnemeRecorderCUDAPreload::instance().unnameView(Name);
+}
+
+void mneme_name_view(const void *Ptr, std::optional<std::size_t> Bytes,
+                     mneme::BuiltinDType DType, std::string Name) {
+  auto &mneme = MnemeRecorderCUDAPreload::instance();
+  mneme.nameView(Ptr, Bytes, DType, std::move(Name));
+}
+
 bool mneme_set_metadata_for_ptr(const void *ptr, mneme::Metadata md) {
   auto &mneme = MnemeRecorderCUDAPreload::instance();
   return mneme.setMetadataForPointer(ptr, std::move(md));
