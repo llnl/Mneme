@@ -1,5 +1,6 @@
 function(BUILD_DEVICE_UNIT_TEST exe)
-  add_executable(${exe} ${CMAKE_SOURCE_DIR}/src/MnemeDeviceCode.cpp  ${CMAKE_SOURCE_DIR}/src/MnemeAnnotationInternal.cpp ${CMAKE_SOURCE_DIR}/src/MnemeAnnotation.cpp ${ARGN})
+  add_executable(${exe} ${CMAKE_SOURCE_DIR}/src/MnemeDeviceCode.cpp  ${CMAKE_SOURCE_DIR}/src/MnemeAnnotationInternal.cpp ${ARGN})
+  target_link_libraries(${exe} PRIVATE mnemert)
   target_include_directories(${exe} PRIVATE ${CMAKE_SOURCE_DIR}/src/ ${CMAKE_SOURCE_DIR}/include/ ${LLVM_INCLUDE_DIRS})
   if (MNEME_ENABLE_HIP)
     set_source_files_properties(${CMAKE_SOURCE_DIR}/src/MnemeDeviceCode.cpp PROPERTIES LANGUAGE HIP)
@@ -27,7 +28,8 @@ endfunction()
 
 function(BUILD_UNIT_TEST exe)
   message(STATUS "Building test ${exe} ${ARGN}")
-  add_executable(${exe} ${CMAKE_SOURCE_DIR}/src/MnemeAnnotationInternal.cpp ${CMAKE_SOURCE_DIR}/src/MnemeAnnotation.cpp ${ARGN})
+  add_executable(${exe} ${CMAKE_SOURCE_DIR}/src/MnemeAnnotationInternal.cpp ${ARGN})
+  target_link_libraries(${exe} PRIVATE mnemert)
   target_include_directories(${exe} PRIVATE ${CMAKE_SOURCE_DIR}/src/ ${CMAKE_SOURCE_DIR}/include/ ${LLVM_INCLUDE_DIRS})
   if (MNEME_ENABLE_HIP)
     target_link_libraries(${exe} PRIVATE hip::host proteus)
@@ -65,6 +67,23 @@ add_test(NAME Serialize::Globals COMMAND SerializeGlobals)
 
 BUILD_UNIT_TEST("SerializeBlob" SerializeBlob.cpp)
 add_test(NAME Serialize::Blob COMMAND SerializeBlob)
+
+add_executable(RecordingEnabled RecordingEnabled.cpp)
+target_link_libraries(RecordingEnabled PRIVATE mnemert)
+# The preloaded recorder needs the LLVM toolchain's C++ runtime on Matrix.
+set_property(TARGET RecordingEnabled APPEND PROPERTY BUILD_RPATH "${LLVM_INSTALL_DIR}/lib")
+add_dependencies(RecordingEnabled record)
+add_test(NAME RecordingEnabled::Unloaded COMMAND RecordingEnabled disabled)
+add_test(NAME RecordingEnabled::Excluded COMMAND RecordingEnabled disabled)
+add_test(NAME RecordingEnabled::Included COMMAND RecordingEnabled enabled)
+set_tests_properties(RecordingEnabled::Unloaded PROPERTIES ENVIRONMENT "LD_PRELOAD=")
+set_tests_properties(RecordingEnabled::Excluded PROPERTIES
+  ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:record>;FLUX_TASK_RANK=1;MNEME_RECORD_RANKS=0")
+set_tests_properties(RecordingEnabled::Included PROPERTIES
+  ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:record>;FLUX_TASK_RANK=1;MNEME_RECORD_RANKS=1")
+
+BUILD_UNIT_TEST("NamedViews" NamedViews.cpp)
+add_test(NAME Serialize::NamedViews COMMAND NamedViews)
 
 BUILD_UNIT_TEST("ReadWriteSnapshot" ReadWriteSnapshot.cpp)
 add_test(NAME Serialize::RWSnapshot COMMAND ReadWriteSnapshot)

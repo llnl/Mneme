@@ -98,7 +98,7 @@ struct Metadata {
   // Aggregation semantics (for arrays/regions). Optional.
   Norm norm = Norm::None;
 
-  // Optional user tag (for reporting / grouping). Not interpreted by Mneme.
+  // Shorthand for calling mneme::name on the annotated pointer or span.
   std::optional<std::string> tag = std::nullopt;
 };
 
@@ -210,20 +210,56 @@ Span(Container &) -> Span<
 
 // --------- User-facing API ------------------------------------------------
 
+namespace detail {
+void name_impl(const void *Ptr, std::optional<std::size_t> Bytes,
+               BuiltinDType DType, std::string Name);
+void unsupported_tag();
+
+std::size_t checked_bytes(std::size_t Count, std::size_t Width);
+} // namespace detail
+
+// Release a name without changing the allocation or its verification annotations.
+void unname(const std::string &Name);
+
+// Name a complete recorded allocation or a contiguous region of one.
+template <class T> inline void name(T *Ptr, std::string Name) {
+  static_assert(has_builtin_dtype_v<std::remove_cv_t<T>>,
+                "mneme::name: T has no BuiltinDType mapping");
+  detail::name_impl(Ptr, std::nullopt,
+                    builtin_dtype_of<std::remove_cv_t<T>>::value,
+                    std::move(Name));
+}
+
+template <class T> inline void name(Span<T> Region, std::string Name) {
+  static_assert(has_builtin_dtype_v<std::remove_cv_t<T>>,
+                "mneme::name: T has no BuiltinDType mapping");
+  detail::name_impl(
+      Region.data(), detail::checked_bytes(Region.size(), sizeof(T)),
+      builtin_dtype_of<std::remove_cv_t<T>>::value, std::move(Name));
+}
+
+struct named {
+  explicit named(std::string Name) : Name(std::move(Name)) {}
+  std::string Name;
+};
+
+// Apply verification settings to the view registered under this name.
+void annotate(const named &Target, Metadata Md);
+
 // Primary user API: annotate a pointer with metadata.
 void annotate(const void *ptr, Metadata md);
 
 // Annotate a sub-region beginning at ptr and spanning bytes bytes.
 void annotate(const void *ptr, std::size_t bytes, Metadata md);
 
-// Typed helper: sets builtin dtype automatically when T maps to a known
-// BuiltinDType. If T is unknown, this will leave builtin=Unknown (still useful
-// if you set dtype=Custom later).
+// Only untagged verification can fall back to bytes for an unmapped T.
 template <class T,
           std::enable_if_t<!std::is_void_v<std::remove_cv_t<T>>, int> = 0>
 inline void annotate(T *ptr, Metadata md = {}) {
-  // If the user didn't specify dtype explicitly, keep default Builtin.
-  // If they *did* specify Custom, we don't override anything here.
+  if constexpr (!has_builtin_dtype_v<std::remove_cv_t<T>>) {
+    if (md.tag)
+      return detail::unsupported_tag();
+  }
   md.builtin = builtin_dtype_of<std::remove_cv_t<T>>::value;
   annotate(static_cast<const void *>(ptr), std::move(md));
 }
@@ -235,8 +271,8 @@ template <class T> inline void annotate(Span<T> Region, Metadata Md) {
                 "mapping; use annotate(const void *, std::size_t bytes, "
                 "Metadata) and set Metadata::builtin explicitly");
   Md.builtin = builtin_dtype_of<std::remove_cv_t<T>>::value;
-  annotate(static_cast<const void *>(Region.data()), Region.size_bytes(),
-           std::move(Md));
+  annotate(static_cast<const void *>(Region.data()),
+           detail::checked_bytes(Region.size(), sizeof(T)), std::move(Md));
 }
 
 } // namespace mneme

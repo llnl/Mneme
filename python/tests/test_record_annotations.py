@@ -27,6 +27,7 @@ def _payload_offset(data: bytes) -> int:
 def _parse_prologue_blob_metadata(prologue_path: Path):
     data = prologue_path.read_bytes()
     off = _payload_offset(data)
+    version = struct.unpack_from("<I", data, 12)[0] if off else 0
 
     def read_u64():
         nonlocal off
@@ -58,7 +59,8 @@ def _parse_prologue_blob_metadata(prologue_path: Path):
         skip(8)  # dev addr
         skip(var_size)
 
-    out = []
+    assert version == 2
+    out = {}
     # blobs
     for _ in range(read_u64()):
         read_u64()  # actual size
@@ -66,40 +68,37 @@ def _parse_prologue_blob_metadata(prologue_path: Path):
         skip(8)  # dev addr
         skip(blob_size)
 
+        regions = []
         for _ in range(read_u64()):
-            offset = read_u64()
-            extent = read_u64()
-            builtin = read_u8()
-            threshold = read_f64()
-            threshold_kind = read_u8()
-            norm = read_u8()
-            tag_len = read_u64()
-            tag = None
-            if tag_len:
-                tag = data[off : off + tag_len].decode("utf-8", errors="replace")
-                skip(tag_len)
-
-            out.append(
+            regions.append(
                 {
-                    "offset": offset,
-                    "extent": extent,
-                    "blob_size": blob_size,
-                    "builtin": builtin,
-                    "threshold": threshold,
-                    "threshold_kind": threshold_kind,
-                    "norm": norm,
-                    "tag": tag,
+                    "offset": read_u64(),
+                    "extent": read_u64(),
+                    "builtin": read_u8(),
+                    "threshold": read_f64(),
+                    "threshold_kind": read_u8(),
+                    "norm": read_u8(),
                 }
             )
+            assert read_u64() == 0  # No duplicate verification tag.
+
+        # This fixture names and annotates whole vectors.
+        for _ in range(read_u64()):
+            length = read_u64()
+            name = data[off : off + length].decode("utf-8")
+            skip(length)
+            offset = read_u64()
+            dtype = read_u8()
+            shape = [read_u64() for _ in range(read_u64())]
+            (region,) = regions
+            assert offset == region["offset"] == 0
+            assert dtype == region["builtin"] == BUILTIN_F64
+            assert shape == [blob_size // 8]
+            assert region["extent"] == blob_size
+            assert name not in out
+            out[name] = region
 
     return out
-
-
-def _find_tagged(mds, tag):
-    for md in mds:
-        if md["tag"] == tag:
-            return md
-    return None
 
 
 def _approx_eq(a, b, eps=1e-12):
@@ -139,9 +138,8 @@ def test_record_annotations_complex_cases(build_annotation_test_program, tmp_pat
 
     record_dir = json_records[0].resolve().parent
 
-    saw_in_vec = False
-    saw_out_loose = False
-    saw_out_tight = False
+    expected_outputs = {4: ("out_loose", 0.01), 8: ("out_tight", 0.005)}
+    seen_grids = set()
 
     for instance in instances.values():
         prologue = record_dir / instance["Prologue"]
@@ -151,30 +149,21 @@ def test_record_annotations_complex_cases(build_annotation_test_program, tmp_pat
 
         all_blob_md = _parse_prologue_blob_metadata(prologue)
 
-        in_md = _find_tagged(all_blob_md, "in_vec")
-        if in_md is not None:
-            assert in_md["builtin"] == BUILTIN_F64
-            assert _approx_eq(in_md["threshold"], 0.125)
-            assert in_md["threshold_kind"] == THRESHOLD_ABSOLUTE
-            assert in_md["norm"] == NORM_L2
-            saw_in_vec = True
+        grid = instance["GridDims"]["x"]
+        name, threshold = expected_outputs[grid]
+        assert set(all_blob_md) == {"in_vec", name}
+        seen_grids.add(grid)
 
-        loose_md = _find_tagged(all_blob_md, "out_loose")
-        if loose_md is not None:
-            assert loose_md["builtin"] == BUILTIN_F64
-            assert _approx_eq(loose_md["threshold"], 0.01)
-            assert loose_md["threshold_kind"] == THRESHOLD_RELATIVE
-            assert loose_md["norm"] == NORM_LINF
-            saw_out_loose = True
+        in_md = all_blob_md["in_vec"]
+        assert in_md["builtin"] == BUILTIN_F64
+        assert _approx_eq(in_md["threshold"], 0.125)
+        assert in_md["threshold_kind"] == THRESHOLD_ABSOLUTE
+        assert in_md["norm"] == NORM_L2
 
-        tight_md = _find_tagged(all_blob_md, "out_tight")
-        if tight_md is not None:
-            assert tight_md["builtin"] == BUILTIN_F64
-            assert _approx_eq(tight_md["threshold"], 0.005)
-            assert tight_md["threshold_kind"] == THRESHOLD_RELATIVE
-            assert tight_md["norm"] == NORM_LINF
-            saw_out_tight = True
+        out_md = all_blob_md[name]
+        assert out_md["builtin"] == BUILTIN_F64
+        assert _approx_eq(out_md["threshold"], threshold)
+        assert out_md["threshold_kind"] == THRESHOLD_RELATIVE
+        assert out_md["norm"] == NORM_LINF
 
-    assert saw_in_vec, "Did not find in_vec annotation in any prologue blob"
-    assert saw_out_loose, "Did not find out_loose annotation in any prologue blob"
-    assert saw_out_tight, "Did not find out_tight annotation in any prologue blob"
+    assert seen_grids == set(expected_outputs)

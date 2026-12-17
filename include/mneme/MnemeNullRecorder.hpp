@@ -15,6 +15,10 @@ class NullRecorder final : public RecorderBackend<VendorTypes> {
   RecorderRuntimeFunctions<VendorTypes> Runtime;
 
 public:
+  void unnameView(const std::string &) override {}
+  void nameView(const void *, std::optional<size_t>, BuiltinDType,
+                std::string) override {}
+  void setMetadataForName(const std::string &, Metadata) override {}
   bool setMetadataForPointer(const void *, Metadata) override { return false; }
   bool setMetadataForRegion(const void *, size_t, Metadata) override {
     return false;

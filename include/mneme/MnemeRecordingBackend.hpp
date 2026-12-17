@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <memory>
 #include <optional>
+#include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 #include <llvm/ADT/DenseMap.h>
@@ -34,6 +36,7 @@ class RecordingBackend final : public RecorderBackend<VendorTypes> {
   RecorderRuntimeFunctions<VendorTypes> Runtime;
   std::unique_ptr<LaunchTimer<VendorTypes>> Timer;
   RecordDatabase DB;
+  std::unordered_map<std::string, void *> NamedAllocations;
   BlobsByAddress<VendorTypes> AllocatedBlobs;
   // Allocations served by the vendor runtime (pinned, pitched, stream-ordered,
   // managed where Mneme cannot place it, ...). They are not captured, but the
@@ -100,6 +103,8 @@ class RecordingBackend final : public RecorderBackend<VendorTypes> {
   // Releases the blob at Ptr and stops capturing its memory.
   DeviceError_t dropBlob(void *Ptr) {
     auto It = AllocatedBlobs.find(Ptr);
+    for (const auto &View : It->second.getNamedViews())
+      NamedAllocations.erase(View.Name);
     auto ret = It->second.release();
     AllocatedBlobs.erase(It);
     ManagedBlobs.erase(Ptr);
@@ -123,6 +128,30 @@ class RecordingBackend final : public RecorderBackend<VendorTypes> {
     if (Offset >= It->second.getSize())
       return std::nullopt;
     return OwningBlob{It, Offset};
+  }
+
+  void registerView(OwningBlob Owner, size_t Bytes, BuiltinDType DType,
+                    std::string Name) {
+    auto &[BasePtr, Blob] = *Owner.It;
+    auto Width = builtinByteWidth(DType);
+    if (!Width || Bytes % Width)
+      LOG_FATAL("named array '{}' does not contain a whole number of elements",
+                Name);
+    auto [It, Inserted] = NamedAllocations.emplace(Name, BasePtr);
+    if (!Inserted && It->second != BasePtr)
+      LOG_FATAL("named array '{}' already belongs to another allocation", Name);
+    switch (Blob.addNamedView({Name, Owner.Offset, DType, {Bytes / Width}})) {
+    case NamedViewStatus::Ok:
+      return;
+    case NamedViewStatus::Invalid:
+      LOG_FATAL(
+          "invalid named array '{}' offset={} bytes={} allocation_size={}",
+          Name, Owner.Offset, Bytes, Blob.getSize());
+    case NamedViewStatus::DuplicateName:
+      LOG_FATAL("named array '{}' already describes a different view", Name);
+    case NamedViewStatus::Overlap:
+      LOG_FATAL("named array '{}' overlaps another named array", Name);
+    }
   }
 
   // The caller must first wait for work that may still use the memory.
@@ -244,6 +273,41 @@ public:
         DB(Config::get().getDataDirectory(), Config::get().EpilogueType,
            Config::get().CopySource, Config::get().KernelTiming) {}
 
+  void unnameView(const std::string &Name) override {
+    auto It = NamedAllocations.find(Name);
+    if (It == NamedAllocations.end())
+      return;
+
+    AllocatedBlobs.at(It->second).removeNamedView(Name);
+    NamedAllocations.erase(It);
+  }
+
+  void nameView(const void *Ptr, std::optional<size_t> Bytes,
+                BuiltinDType DType, std::string Name) override {
+    auto Owner = findOwningBlob(Ptr);
+    if (!Owner)
+      LOG_FATAL("named array '{}' ptr={} is not inside a recorded allocation",
+                Name, Ptr);
+    if (!Bytes && Owner->Offset)
+      LOG_FATAL("named array '{}' ptr={} is not the start of a recorded "
+                "allocation; use mneme::Span for a region",
+                Name, Ptr);
+    registerView(*Owner, Bytes.value_or(Owner->It->second.getSize()), DType,
+                 std::move(Name));
+  }
+
+  void setMetadataForName(const std::string &Name, Metadata Md) override {
+    auto It = NamedAllocations.find(Name);
+    if (It == NamedAllocations.end())
+      throw std::invalid_argument("Unknown named array '" + Name + "'");
+
+    auto &Blob = AllocatedBlobs.at(It->second);
+    auto Status = Blob.setNamedAnnotation(Name, std::move(Md));
+    if (Status != AnnotationStatus::Ok)
+      LOG_FATAL("Cannot annotate named array '{}': {}", Name,
+                describeAnnotationStatus(Status));
+  }
+
   bool setMetadataForPointer(const void *ptr, Metadata md) override {
     auto It = AllocatedBlobs.find(const_cast<void *>(ptr));
     if (It == AllocatedBlobs.end())
@@ -253,11 +317,14 @@ public:
                 ptr, md.tag.value_or("no_tag"));
 
     auto &Blob = It->second;
+    auto Name = std::exchange(md.tag, std::nullopt);
     auto Status = Blob.setAnnotation({0, Blob.getSize()}, md);
     if (Status != AnnotationStatus::Ok)
       LOG_FATAL("annotation {} ptr={} size={} builtin={} tag={}",
                 describeAnnotationStatus(Status), ptr, Blob.getSize(),
-                static_cast<unsigned>(md.builtin), md.tag.value_or("no_tag"));
+                static_cast<unsigned>(md.builtin), Name.value_or("no_tag"));
+    if (Name)
+      registerView({It, 0}, Blob.getSize(), md.builtin, std::move(*Name));
     return true;
   }
 
@@ -270,13 +337,16 @@ public:
                 ptr, bytes, md.tag.value_or("no_tag"));
 
     auto &[BasePtr, Blob] = *Owner->It;
+    auto Name = std::exchange(md.tag, std::nullopt);
     auto Status = Blob.setAnnotation({Owner->Offset, bytes}, md);
     if (Status != AnnotationStatus::Ok)
       LOG_FATAL("region annotation {} ptr={} base_ptr={} offset={} bytes={} "
                 "blob_size={} builtin={} elem_size={} tag={}",
                 describeAnnotationStatus(Status), ptr, BasePtr, Owner->Offset,
                 bytes, Blob.getSize(), static_cast<unsigned>(md.builtin),
-                builtinByteWidth(md.builtin), md.tag.value_or("no_tag"));
+                builtinByteWidth(md.builtin), Name.value_or("no_tag"));
+    if (Name)
+      registerView(*Owner, bytes, md.builtin, std::move(*Name));
     return true;
   }
 

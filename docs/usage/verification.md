@@ -111,7 +111,45 @@ any other NaN or infinity fails the comparison.
 
 ### `tag`
 
-An optional label for identifying the buffer. Mneme does not interpret it.
+Setting `.tag` names the annotated pointer or span just like `mneme::name`.
+Changing tolerances later leaves the named array intact.
+
+**Compatibility change.** Tags now follow the naming rules below.
+Older snapshots retain their tags as verification labels only.
+
+## Naming arrays
+
+Use `mneme::name` to name a whole allocation or a contiguous span
+without changing verification settings.
+
+```cpp
+mneme::name(d_out, "output_vector");
+mneme::name(mneme::Span(d_workspace, N), "density");
+mneme::name(mneme::Span(d_workspace + N, N), "pressure");
+```
+
+Use `mneme::named` to set a tolerance without the original pointer.
+
+```cpp
+mneme::annotate(mneme::named("pressure"), {.threshold = 1e-6});
+```
+
+This checks just the named span using its registered element type.
+During recording, an unknown name or a conflicting `.tag` raises `std::invalid_argument`.
+
+Names must be nonempty and unique within a snapshot.
+Named arrays must have a supported element type and cannot overlap.
+You can repeat the same name for the same array.
+
+Mneme releases names when it sees the allocation freed.
+To reuse a name sooner, call `mneme::unname("density")` before naming another array.
+Earlier snapshots and verification settings stay unchanged.
+
+## Checking whether recording is enabled
+
+Include `mneme/MnemeRuntime.hpp` to call `mneme::recording_enabled()`.
+It returns true when the recorder is loaded and
+the current rank is enabled. Filters, sampling and scopes can still skip a launch.
 
 ---
 

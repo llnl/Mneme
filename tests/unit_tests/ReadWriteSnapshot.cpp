@@ -74,12 +74,16 @@ int main(int argc, char **argv) {
   if (Blob.setAnnotation({0, Blob.getSize()}, Md) != AnnotationStatus::Ok)
     LOG_FATAL("Could not set whole-blob annotation");
 
+  const std::vector<NamedView> ExpectedViews{
+      {"Test", 0, BuiltinDType::F64, {16}}};
+  if (!Blob.replaceNamedViews(ExpectedViews))
+    LOG_FATAL("Could not register named array");
+
   mneme::Metadata RegionMd;
   RegionMd.builtin = BuiltinDType::U8;
   RegionMd.norm = Norm::None;
   RegionMd.threshold = 0.0;
   RegionMd.threshold_kind = ThresholdKind::Absolute;
-  RegionMd.tag = std::string("Region");
   if (Blob.setAnnotation({16, 32}, RegionMd) != AnnotationStatus::Ok)
     LOG_FATAL("Could not set region annotation");
   const std::vector<MemoryAnnotation> ExpectedAnnotations{
@@ -193,6 +197,8 @@ int main(int argc, char **argv) {
         return 1;
       }
 
+      if (RBlob.getNamedViews() != ExpectedViews)
+        return 1;
       if (RBlob.getAnnotations() != ExpectedAnnotations) {
         std::cerr << "Annotations differ\n";
         return 1;
@@ -265,6 +271,10 @@ int main(int argc, char **argv) {
     LOG_FATAL("Could not update device global data");
 
   std::filesystem::path DiffSnapshotFN("./test.epilogue.mneme");
+  const std::vector<NamedView> DiffViews{
+      {"region", 16, BuiltinDType::U8, {4, 8}}};
+  if (!DeviceMemMap.begin()->second.replaceNamedViews(DiffViews))
+    LOG_FATAL("Could not replace named arrays");
   DiffWriter<Vendor> DiffSnapshotWriter(PrologueGlobals);
   size_t MeasuredDiff = DiffSnapshotWriter.measure(In);
   DiffSnapshotWriter.write(DiffSnapshotFN, In);
@@ -317,6 +327,8 @@ int main(int argc, char **argv) {
       return 16;
     }
 
+    if (RBlob.getNamedViews() != DiffViews)
+      return 16;
     if (RBlob.getAnnotations() != ExpectedAnnotations) {
       std::cerr << "Diff annotations differ\n";
       return 16;
@@ -529,15 +541,15 @@ int main(int argc, char **argv) {
 
     auto [PrologueHeader, PrologueOffset] = parseFilePrefix(SnapshotFN);
     if (PrologueHeader.Kind != SnapshotKind::Bytes ||
-        PrologueHeader.Version != 1 || PrologueOffset != 16) {
-      std::cerr << "Prologue file did not parse as {Bytes, 1, 16}\n";
+        PrologueHeader.Version != 2 || PrologueOffset != 16) {
+      std::cerr << "Prologue file did not parse as {Bytes, 2, 16}\n";
       return 256;
     }
 
     auto [DiffFileHeader, DiffFileOffset] = parseFilePrefix(DiffSnapshotFN);
     if (DiffFileHeader.Kind != SnapshotKind::Diff ||
-        DiffFileHeader.Version != 2 || DiffFileOffset != 16) {
-      std::cerr << "Diff file did not parse as {Diff, 2, 16}\n";
+        DiffFileHeader.Version != 3 || DiffFileOffset != 16) {
+      std::cerr << "Diff file did not parse as {Diff, 3, 16}\n";
       return 256;
     }
     return 0;

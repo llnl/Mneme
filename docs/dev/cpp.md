@@ -64,6 +64,19 @@ container existed. A file that starts with `MNEME_DIFF_V1` is `Diff`
 version 1. A file with no magic is `Bytes` version 0. These two mappings
 are fixed. Do not change them.
 
+### Named arrays
+
+`Bytes` v2 and `Diff` v3 store a `size_t` count and the named views below
+after each blob's annotations. The annotation tag field stays empty.
+In a diff, the views precede the changed ranges and replace the base list.
+
+| Field | Encoding |
+|---|---|
+| Name | `size_t` length followed by that many bytes |
+| Offset | `uint64_t` byte offset from the allocation base |
+| Element type | `BuiltinDType` encoded as one byte |
+| Shape | `size_t` rank followed by one `uint64_t` per dimension |
+
 ### How versions are owned
 
 One reader class decodes one on-disk layout. The reader class holds its

@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -132,8 +133,10 @@ inline void SnapshotHeader::write(llvm::raw_ostream &OS) const {
 namespace snapshot_layout {
 inline constexpr SnapshotHeader BytesV0{SnapshotKind::Bytes, 0};
 inline constexpr SnapshotHeader BytesV1{SnapshotKind::Bytes, 1};
+inline constexpr SnapshotHeader BytesV2{SnapshotKind::Bytes, 2};
 inline constexpr SnapshotHeader DiffV1{SnapshotKind::Diff, 1};
 inline constexpr SnapshotHeader DiffV2{SnapshotKind::Diff, 2};
+inline constexpr SnapshotHeader DiffV3{SnapshotKind::Diff, 3};
 } // namespace snapshot_layout
 
 template <DeviceVendors VendorTypes> struct RangeWrite {
@@ -447,6 +450,41 @@ void annotate(MnemeMemoryBlob<VendorTypes> &B,
     LOG_FATAL("Invalid allocation annotations");
 }
 
+inline void writeNamedViews(llvm::raw_ostream &OS,
+                            const std::vector<NamedView> &Views) {
+  util::writeScalar(OS, Views.size());
+  for (const auto &View : Views) {
+    util::writeScalar(OS, View.Name.size());
+    util::writeBytes(OS, llvm::StringRef(View.Name));
+    util::writeScalar(OS, View.Offset);
+    util::writeScalar(OS, View.DType);
+    util::writeScalar(OS, View.Shape.size());
+    for (auto Dim : View.Shape)
+      util::writeScalar(OS, Dim);
+  }
+}
+
+template <DeviceVendors VendorTypes>
+void readNamedViews(SnapshotCursor &In, MnemeMemoryBlob<VendorTypes> &B,
+                    std::unordered_set<std::string> &Names) {
+  std::vector<NamedView> Views;
+  auto Count = In.scalar<size_t>();
+  for (size_t I = 0; I < Count; ++I) {
+    auto Name = In.take(In.scalar<size_t>()).str();
+    if (!Names.insert(Name).second)
+      LOG_FATAL("Duplicate named array in snapshot: {}", Name);
+    auto Offset = In.scalar<uint64_t>();
+    auto DType = In.scalar<BuiltinDType>();
+    auto Rank = In.scalar<size_t>();
+    std::vector<uint64_t> Shape;
+    for (size_t D = 0; D < Rank; ++D)
+      Shape.push_back(In.scalar<uint64_t>());
+    Views.push_back({std::move(Name), Offset, DType, std::move(Shape)});
+  }
+  if (!B.replaceNamedViews(std::move(Views)))
+    LOG_FATAL("Invalid named arrays in snapshot allocation");
+}
+
 inline void readArgs(SnapshotCursor &In, KernelInfo &K) {
   auto Count = In.scalar<size_t>();
   for (size_t I = 0; I < Count; ++I) {
@@ -521,6 +559,35 @@ public:
 };
 
 template <DeviceVendors VendorTypes>
+class BytesReaderV2 final : public SnapshotReader<VendorTypes> {
+public:
+  using SnapshotReader<VendorTypes>::SnapshotReader;
+
+  static constexpr SnapshotHeader Layout = snapshot_layout::BytesV2;
+
+  bool requiresBaseSnapshot() const override { return false; }
+
+  void readInto(Snapshot<VendorTypes> &Snap,
+                BlobSink<VendorTypes> &Sink) const override {
+    using namespace snapshot_detail;
+    SnapshotCursor In = this->cursor();
+    std::unordered_set<std::string> Names;
+
+    readGlobals(In, Snap.GlobalVars);
+    auto Count = In.scalar<size_t>();
+    for (size_t I = 0; I < Count; ++I) {
+      auto H = In.blobHeader();
+      auto &B = createBlob(H, Snap.DeviceMemory, Sink);
+      fillBlob(In, H, B, Sink);
+      annotate(B, In.annotationList());
+      readNamedViews(In, B, Names);
+    }
+    readArgs(In, *Snap.KInfo);
+    expectPayloadEnd(In);
+  }
+};
+
+template <DeviceVendors VendorTypes>
 class DiffReaderV1 final : public SnapshotReader<VendorTypes> {
 public:
   using SnapshotReader<VendorTypes>::SnapshotReader;
@@ -583,6 +650,39 @@ public:
   }
 };
 
+template <DeviceVendors VendorTypes>
+class DiffReaderV3 final : public SnapshotReader<VendorTypes> {
+public:
+  using SnapshotReader<VendorTypes>::SnapshotReader;
+
+  static constexpr SnapshotHeader Layout = snapshot_layout::DiffV3;
+
+  bool requiresBaseSnapshot() const override { return true; }
+
+  void readInto(Snapshot<VendorTypes> &Snap,
+                BlobSink<VendorTypes> &Sink) const override {
+    using namespace snapshot_detail;
+    SnapshotCursor In = this->cursor();
+    std::unordered_set<std::string> Names;
+
+    patchGlobals(In, Snap.GlobalVars);
+    auto Count = In.scalar<size_t>();
+    if (Count != Snap.DeviceMemory.size())
+      LOG_FATAL("Diff allocation count differs from prologue");
+    ScatteredWrites<VendorTypes> Writes(Sink);
+    for (size_t I = 0; I < Count; ++I) {
+      auto H = In.blobHeader();
+      auto &B = existingBlob(H, Snap.DeviceMemory);
+      auto Annotations = In.annotationList();
+      readNamedViews(In, B, Names);
+      writeRanges(In, H, B, Writes);
+      annotate(B, std::move(Annotations));
+    }
+    expectPayloadEnd(In);
+    Writes.flush();
+  }
+};
+
 // Every layout Mneme has ever written needs a row here.
 template <DeviceVendors VendorTypes> class SnapshotFormatRegistry {
 public:
@@ -599,8 +699,10 @@ public:
     static constexpr Entry Table[] = {
         entry<BytesReaderV0<VendorTypes>>(),
         entry<BytesReaderV1<VendorTypes>>(),
+        entry<BytesReaderV2<VendorTypes>>(),
         entry<DiffReaderV1<VendorTypes>>(),
         entry<DiffReaderV2<VendorTypes>>(),
+        entry<DiffReaderV3<VendorTypes>>(),
     };
     for (const auto &E : Table)
       if (E.Layout.Kind == Header.Kind && E.Layout.Version == Header.Version)
@@ -761,6 +863,8 @@ public:
   size_t measure(const SnapshotInput<VendorTypes> &In) const override {
     typename FormatWriter<VendorTypes>::CountingRawOStream Counter;
     this->header().write(Counter);
+    for (const auto &[Ptr, Blob] : In.DeviceMemory)
+      snapshot_detail::writeNamedViews(Counter, Blob.getNamedViews());
     size_t Size = Counter.bytesWritten();
 
     Size += sizeof(size_t);
@@ -782,7 +886,7 @@ public:
   }
 
 protected:
-  SnapshotHeader header() const override { return snapshot_layout::BytesV1; }
+  SnapshotHeader header() const override { return snapshot_layout::BytesV2; }
 
   void writePayload(llvm::raw_ostream &OutBC,
                     const SnapshotInput<VendorTypes> &In, bool) const override {
@@ -816,8 +920,10 @@ protected:
                              sizeof(size_t));
 
     // Write the Device Memory
-    for (auto &[Ptr, Blob] : DeviceMemory)
+    for (auto &[Ptr, Blob] : DeviceMemory) {
       Blob.writeWithAnnotations(OutBC);
+      snapshot_detail::writeNamedViews(OutBC, Blob.getNamedViews());
+    }
     // Lastly write the arguments
     size_t NumArgs = KernelArgSizes.size();
     LOG_DEBUG("Number of Kernel Arguments in snapshot:{} stored at position:{}",
@@ -849,7 +955,7 @@ public:
   }
 
 protected:
-  SnapshotHeader header() const override { return snapshot_layout::DiffV2; }
+  SnapshotHeader header() const override { return snapshot_layout::DiffV3; }
 
   void writePayload(llvm::raw_ostream &OutBC,
                     const SnapshotInput<VendorTypes> &In,
@@ -882,6 +988,7 @@ protected:
       BlobHeader{Blob.getActualSize(), Blob.getSize(), Blob.getBlobAddr()}
           .write(OutBC);
       writeAnnotationsToStream(OutBC, Blob.getAnnotations());
+      snapshot_detail::writeNamedViews(OutBC, Blob.getNamedViews());
 
       writeCountAndWriteChangedRanges(OutBC, Blob, UpdateBaseData);
     }

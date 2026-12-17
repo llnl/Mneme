@@ -9,6 +9,9 @@
 #include <llvm/Support/raw_ostream.h>
 #include <map>
 #include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
 #include <sys/types.h>
 #include <utility>
 #include <vector>
@@ -37,6 +40,33 @@ inline bool operator==(const ByteSpan &LHS, const ByteSpan &RHS) {
 inline bool operator!=(const ByteSpan &LHS, const ByteSpan &RHS) {
   return !(LHS == RHS);
 }
+
+struct NamedView {
+  std::string Name;
+  uint64_t Offset;
+  BuiltinDType DType;
+  std::vector<uint64_t> Shape;
+
+  std::optional<uint64_t> endOffset(uint64_t Size) const {
+    uint64_t Bytes = builtinByteWidth(DType);
+    if (Name.empty() || Shape.empty() || !Bytes || Offset > Size ||
+        Offset % Bytes)
+      return std::nullopt;
+    for (auto Dim : Shape) {
+      if (!Dim || Dim > (Size - Offset) / Bytes)
+        return std::nullopt;
+      Bytes *= Dim;
+    }
+    return Offset + Bytes;
+  }
+};
+
+inline bool operator==(const NamedView &LHS, const NamedView &RHS) {
+  return LHS.Name == RHS.Name && LHS.Offset == RHS.Offset &&
+         LHS.DType == RHS.DType && LHS.Shape == RHS.Shape;
+}
+
+enum class NamedViewStatus { Ok, Invalid, DuplicateName, Overlap };
 
 // Metadata attached to a byte range inside one owning blob.
 struct MemoryAnnotation {
@@ -224,6 +254,7 @@ protected:
   // Sorted subregions that cover the blob. A later annotation overrides the
   // bytes it covers, so it can split an earlier subregion in two.
   std::vector<MemoryAnnotation> Annotations;
+  std::vector<NamedView> NamedViews;
   uint64_t ActualSize;
   void *BlobAddr;
   uint64_t Size;
@@ -323,6 +354,69 @@ public:
     }
     Annotations = std::move(Subregions);
     return AnnotationStatus::Ok;
+  }
+
+  const std::vector<NamedView> &getNamedViews() const { return NamedViews; }
+
+  NamedViewStatus addNamedView(NamedView View) {
+    auto End = View.endOffset(Size);
+    if (!End)
+      return NamedViewStatus::Invalid;
+    for (const auto &Old : NamedViews) {
+      if (Old.Name == View.Name)
+        return Old == View ? NamedViewStatus::Ok
+                           : NamedViewStatus::DuplicateName;
+      if (Old.Offset < *End && View.Offset < *Old.endOffset(Size))
+        return NamedViewStatus::Overlap;
+    }
+    NamedViews.push_back(std::move(View));
+    return NamedViewStatus::Ok;
+  }
+
+  AnnotationStatus setNamedAnnotation(const std::string &Name, Metadata Md) {
+    if (Md.tag && *Md.tag != Name)
+      throw std::invalid_argument("Cannot rename '" + Name +
+                                  "' through an annotation");
+    for (const auto &View : NamedViews) {
+      if (View.Name != Name)
+        continue;
+      Md.tag.reset();
+      Md.builtin = View.DType;
+      auto Bytes = *View.endOffset(Size) - View.Offset;
+      return setAnnotation({View.Offset, Bytes}, std::move(Md));
+    }
+    throw std::logic_error("Missing named view for '" + Name + "'");
+  }
+
+  std::string verificationName(const MemoryAnnotation &Region) const {
+    for (const auto &View : NamedViews) {
+      if (View.Offset <= Region.Range.Offset &&
+          Region.Range.endOffset() <= *View.endOffset(Size))
+        return View.Name;
+    }
+    // Older snapshots stored labels directly on verification regions.
+    return Region.MD.tag.value_or("no_tag");
+  }
+
+  void removeNamedView(const std::string &Name) {
+    for (auto It = NamedViews.begin(); It != NamedViews.end(); ++It) {
+      if (It->Name == Name) {
+        NamedViews.erase(It);
+        return;
+      }
+    }
+  }
+
+  bool replaceNamedViews(std::vector<NamedView> Views) {
+    std::vector<NamedView> Old;
+    Old.swap(NamedViews);
+    for (auto &View : Views) {
+      if (addNamedView(std::move(View)) != NamedViewStatus::Ok) {
+        Old.swap(NamedViews);
+        return false;
+      }
+    }
+    return true;
   }
 
   void resetAnnotations() { Annotations = {{{0, Size}, Metadata{}}}; }
@@ -493,6 +587,7 @@ public:
       MappedSize = other.MappedSize;
       MapAddr = other.MapAddr;
       Handle = other.Handle;
+      NamedViews = std::move(other.NamedViews);
       Annotations = std::move(other.Annotations);
       other.BlobAddr = 0;
       other.MappedSize = 0;
@@ -501,7 +596,8 @@ public:
   }
 
   MnemeMemoryBlob(MnemeMemoryBlob &&other) noexcept
-      : Annotations(std::move(other.Annotations)), ActualSize(other.ActualSize),
+      : Annotations(std::move(other.Annotations)),
+        NamedViews(std::move(other.NamedViews)), ActualSize(other.ActualSize),
         BlobAddr(other.BlobAddr), Size(other.Size), Data(std::move(other.Data)),
         IsMapped(other.IsMapped), MappedSize(other.MappedSize),
         MapAddr(other.MapAddr), Handle(other.Handle) {
@@ -559,10 +655,14 @@ private:
                 Actual, Range.Offset, Range.endOffset(),
                 static_cast<unsigned>(Md.builtin), Md.threshold,
                 static_cast<unsigned>(Md.threshold_kind),
-                static_cast<unsigned>(Md.norm), Md.tag.value_or("no_tag"));
+                static_cast<unsigned>(Md.norm), verificationName(Subregion));
       if (!compareRange(ActualBytes + Range.Offset,
-                        ExpectedBytes + Range.Offset, Range.Extent, Md))
+                        ExpectedBytes + Range.Offset, Range.Extent, Md)) {
+        LOG_WARN("Verification failed for blob {} bytes [{}, {}) tag={}",
+                 Actual, Range.Offset, Range.endOffset(),
+                 verificationName(Subregion));
         return false;
+      }
     }
     return true;
   }

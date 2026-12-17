@@ -58,6 +58,7 @@ int main(int argc, const char *argv[]) {
 
   // Update metadata on the same pointer so a different dynamic launch captures
   // a different annotation state in its prologue snapshot.
+  mneme::unname("out_loose");
   mneme::annotate(out, mneme::Metadata{.builtin = mneme::BuiltinDType::F64,
                                        .threshold = 0.005,
                                        .threshold_kind = mneme::ThresholdKind::Relative,
