@@ -68,6 +68,7 @@ class Mneme(CMakePackage, CudaPackage, ROCmPackage, PythonExtension):
     with when("+python"):
         extends("python")
         depends_on("python@3.9:", type=("build", "run"))
+        depends_on("py-numpy@1.23.5:", type=("build", "run"))
 
         with when("+tune"):
             depends_on("py-optuna@4.4:", type=("build", "run"))
