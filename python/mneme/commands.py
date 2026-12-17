@@ -744,6 +744,13 @@ class Replay(BaseExecutor):
         )
 
         parser.add_argument(
+            "--kernel-timing",
+            choices=["on", "off"],
+            default="on",
+            help="Enable internal GPU timing (default: on); use off with external profilers",
+        )
+
+        parser.add_argument(
             "--iterations",
             "-it",
             required=False,
@@ -816,6 +823,7 @@ class Replay(BaseExecutor):
             iterations=kwargs.pop("iterations", 3),
             warmup=kwargs.pop("warmup", 2),
             short_circuit=kwargs.pop("short_circuit", False),
+            kernel_timing=kwargs.pop("kernel_timing", "on") == "on",
         )
 
         super().__init__(*args, **kwargs)
