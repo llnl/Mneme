@@ -210,7 +210,7 @@ template <class Container>
 Span(Container &) -> Span<
     std::remove_pointer_t<decltype(std::declval<Container &>().data())>>;
 
-// A contiguous row-major array. The last dimension varies fastest.
+// A contiguous row-major array.
 template <class T, std::size_t Rank> class MDSpan {
   static_assert(Rank > 0, "mneme::MDSpan requires at least one dimension");
 
