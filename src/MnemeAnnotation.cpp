@@ -39,8 +39,10 @@ std::size_t checked_bytes(std::size_t Count, std::size_t Width) {
 bool check_mdspan(MDSpanStatus Status) {
   if (Status == MDSpanStatus::Valid)
     return true;
-  if (Status == MDSpanStatus::Empty || !recording_enabled())
+  if (!recording_enabled())
     return false;
+  if (Status == MDSpanStatus::Empty)
+    throw std::invalid_argument("mneme::MDSpan dimensions cannot be zero");
   if (Status == MDSpanStatus::NegativeExtent)
     throw std::invalid_argument("mneme::MDSpan dimensions cannot be negative");
   throw std::overflow_error("mneme::MDSpan byte size overflows size_t");

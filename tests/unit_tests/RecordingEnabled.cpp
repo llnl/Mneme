@@ -29,8 +29,9 @@ int main(int argc, char **argv) {
   }
 
   double *Ptr = nullptr;
-  if (!checkView<std::exception>(mneme::MDSpan(Ptr, 2, 0), false) ||
-      !checkView<std::exception>(mneme::MDSpan(Ptr, SIZE_MAX, 2, 0), false) ||
+  if (!checkView<std::invalid_argument>(mneme::MDSpan(Ptr, 2, 0), Expected) ||
+      !checkView<std::invalid_argument>(mneme::MDSpan(Ptr, SIZE_MAX, 2, 0),
+                                        Expected) ||
       !checkView<std::invalid_argument>(mneme::MDSpan(Ptr, 2, -1), Expected) ||
       !checkView<std::overflow_error>(mneme::MDSpan(Ptr, SIZE_MAX, 2), Expected)) {
     std::cerr << "Unexpected MDSpan validation result\n";
