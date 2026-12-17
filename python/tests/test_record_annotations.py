@@ -167,3 +167,38 @@ def test_record_annotations_complex_cases(build_annotation_test_program, tmp_pat
         assert out_md["norm"] == NORM_LINF
 
     assert seen_grids == set(expected_outputs)
+
+
+def test_replay_outputs_read_live_device_memory(build_annotation_test_program, tmp_path):
+    import numpy as np
+
+    from mneme.mneme_types import ExperimentConfiguration, dim3
+    from mneme.replay_executor import BaseExecutor
+    from mneme.replay_stages import (
+        BuildVariant, ReplayExperiment, StageChain, VerificationStage,
+    )
+
+    out_dir = tmp_path / "record_out"
+    binary = build_annotation_test_program["binary"]
+    assert mneme_main(["record", "--record-db-dir", str(out_dir), "--", str(binary), "1024"]) == 0
+    (database,) = out_dir.glob("*.json")
+    record_id = next(iter(json.loads(database.read_text())["instances"]))
+    chain = StageChain((VerificationStage(),))
+    with BaseExecutor(str(database), record_id, stage_chain=chain) as executor:
+        # Replay one block. The recording wrote 512 elements without a grid-stride loop.
+        config = ExperimentConfiguration(grid=dim3(1), block=executor.kernel_descr.block_dim)
+        experiment = ReplayExperiment(executor, config, executor.link_ir())
+        recording = experiment.recording
+        name = "out_loose" if recording.grid_dim.x == 4 else "out_tight"
+        expected = recording.epilogue[name]
+        initial = recording.prologue[name]
+        artifact = experiment.build(BuildVariant(purge_autoinit=False))
+        with experiment.load(artifact) as kernel:
+            result = kernel.launch(1)
+            actual = result.memory[name]
+
+    count = config.block.x
+    assert np.any(expected[count:] != initial[count:])
+    np.testing.assert_array_equal(actual[:count], expected[:count])
+    np.testing.assert_array_equal(actual[count:], initial[count:])
+    assert not actual.flags.writeable

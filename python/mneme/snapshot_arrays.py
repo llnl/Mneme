@@ -1,4 +1,4 @@
-"""Host-side access to the named arrays in a recorded snapshot."""
+"""Access to named arrays in recorded snapshots and replay device memory."""
 
 import ctypes as ct
 import math
@@ -11,6 +11,7 @@ from threading import Lock
 import numpy as np
 
 from .llvm import ffi
+from .recorded_execution import MnemeRecordStateRef
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,22 @@ def _check_snapshot_file(path):
         pass
 
 
-class SnapshotArrays(Mapping[str, np.ndarray]):
+class _NamedArrays(Mapping[str, np.ndarray]):
+    def metadata(self, name: str) -> ArrayMetadata:
+        """Return layout information without creating a NumPy array."""
+        return self._index()[name]
+
+    def __contains__(self, name):
+        return name in self._index()
+
+    def __iter__(self):
+        return iter(self._index())
+
+    def __len__(self):
+        return len(self._index())
+
+
+class SnapshotArrays(_NamedArrays):
     """Cache layout information and share a host snapshot inside a with block."""
 
     def __init__(self, filename, kernel, base):
@@ -139,19 +155,6 @@ class SnapshotArrays(Mapping[str, np.ndarray]):
         with self:
             return self._metadata
 
-    def metadata(self, name: str) -> ArrayMetadata:
-        """Return layout information without creating a NumPy array."""
-        return self._index()[name]
-
-    def __contains__(self, name):
-        return name in self._index()
-
-    def __iter__(self):
-        return iter(self._index())
-
-    def __len__(self):
-        return len(self._index())
-
     def __getitem__(self, name):
         with self:
             info = self._metadata[name]
@@ -159,3 +162,48 @@ class SnapshotArrays(Mapping[str, np.ndarray]):
             ct.memmove(result.ctypes.data, self._data[name], result.nbytes)
             result.flags.writeable = False
             return result
+
+
+ffi.lib.MnemePy_replayArrays.argtypes = [
+    MnemeRecordStateRef, ct.POINTER(_ArrayView), ct.c_size_t,
+]
+ffi.lib.MnemePy_replayArrays.restype = ct.c_size_t
+ffi.lib.MnemePy_copyReplayArray.argtypes = [
+    MnemeRecordStateRef, ct.c_size_t, ct.c_uint64, ct.c_void_p, ct.c_size_t,
+]
+ffi.lib.MnemePy_copyReplayArray.restype = ct.c_bool
+
+
+class ReplayArrays(_NamedArrays):
+    """Read named arrays from the open executor’s live device memory."""
+
+    def __init__(self, prologue, state):
+        self._prologue = prologue
+        self._state = state
+        self._check_open()
+        count = ffi.lib.MnemePy_replayArrays(state, None, 0)
+        views = (_ArrayView * count)()
+        ffi.lib.MnemePy_replayArrays(state, views, count)
+        self._metadata = {}
+        for view in views:
+            info = view.metadata()
+            self._metadata[info.name] = info
+
+    def _check_open(self):
+        if self._state is None or self._state is not self._prologue._state:
+            raise RuntimeError("Replay memory is closed")
+
+    def _index(self):
+        self._check_open()
+        return self._metadata
+
+    def __getitem__(self, name):
+        info = self.metadata(name)
+        result = np.empty(info.shape, dtype=info.dtype)
+        if not ffi.lib.MnemePy_copyReplayArray(
+            self._state, info.address - info.offset, info.offset,
+            result.ctypes.data, result.nbytes,
+        ):
+            raise RuntimeError(f"Could not copy replay output {name!r} from device")
+        result.flags.writeable = False
+        return result

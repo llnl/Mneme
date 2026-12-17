@@ -6,7 +6,7 @@
 using namespace mneme;
 
 namespace {
-// Name, Shape and Data borrow storage from HostSnapshot.
+// Name and Shape borrow snapshot storage. Data is only set for host snapshots.
 struct ArrayView {
   const char *Name;
   size_t NameSize;
@@ -17,6 +17,14 @@ struct ArrayView {
   const uint8_t *Data;
   const char *DType;
 };
+
+ArrayView describe(void *Address, const NamedView &View,
+                   const uint8_t *Data = nullptr) {
+  return {View.Name.data(), View.Name.size(), View.Shape.data(),
+          View.Shape.size(), View.Offset,
+          reinterpret_cast<uintptr_t>(Address) + View.Offset, Data,
+          builtinTypeName(View.DType)};
+}
 
 struct HostSnapshot {
   Snapshot<Vendor> State;
@@ -38,10 +46,7 @@ MnemePy_openHostSnapshot(const char *Kernel, const char *File, const char *Base,
   for (const auto &[Address, Blob] : Host->State.DeviceMemory) {
     for (const auto &View : Blob.getNamedViews()) {
       Host->Arrays.push_back(
-          {View.Name.data(), View.Name.size(), View.Shape.data(),
-           View.Shape.size(), View.Offset,
-           reinterpret_cast<uintptr_t>(Address) + View.Offset,
-           Blob.getHostData() + View.Offset, builtinTypeName(View.DType)});
+          describe(Address, View, Blob.getHostData() + View.Offset));
     }
   }
   *Arrays = Host->Arrays.data();
@@ -50,4 +55,34 @@ MnemePy_openHostSnapshot(const char *Kernel, const char *File, const char *Base,
 }
 
 API_EXPORT(void) MnemePy_closeHostSnapshot(HostSnapshot *Host) { delete Host; }
+
+// Query the count first, then fill the caller's descriptor array.
+API_EXPORT(size_t)
+MnemePy_replayArrays(MnemeDeviceMemStateRef State, ArrayView *Arrays,
+                     size_t Capacity) {
+  size_t Count = 0;
+  for (const auto &[Address, Blob] : State->getDeviceMemory()) {
+    for (const auto &View : Blob.getNamedViews()) {
+      if (Count < Capacity)
+        Arrays[Count] = describe(Address, View);
+      ++Count;
+    }
+  }
+  return Count;
+}
+
+API_EXPORT(bool)
+MnemePy_copyReplayArray(MnemeDeviceMemStateRef State, uintptr_t Base,
+                        uint64_t Offset, void *Destination, size_t Bytes) {
+  const auto &Memory = State->getDeviceMemory();
+  auto It = Memory.find(reinterpret_cast<void *>(Base));
+  if (It == Memory.end() || Offset > It->second.getSize() ||
+      Bytes > It->second.getSize() - Offset)
+    return false;
+  auto *Source = static_cast<uint8_t *>(It->second.getBlobAddr()) + Offset;
+  auto Error = DeviceVendorTraits::DeviceErrorCheck(
+      DeviceVendorTraits::DeviceCopy(Destination, Source, Bytes,
+                                     DeviceVendorTraits::MemcpyDeviceToHostKind()));
+  return !Error;
+}
 }
