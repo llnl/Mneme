@@ -5,7 +5,6 @@
 #include <cstddef>
 
 extern "C" {
-bool mneme_recording_enabled() __attribute__((weak));
 void mneme_unname_view(const std::string &Name) __attribute__((weak));
 void mneme_name_view(const void *Ptr, std::optional<std::size_t> Bytes,
                      mneme::BuiltinDType DType, std::string Name)

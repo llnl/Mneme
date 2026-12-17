@@ -1,4 +1,5 @@
 #include "mneme/MnemeAnnotation.hpp"
+#include "mneme/MnemeRuntime.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <string_view>

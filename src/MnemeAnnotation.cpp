@@ -1,11 +1,8 @@
 #include "MnemeAnnotationRuntime.hpp"
+#include "mneme/MnemeRuntime.hpp"
 #include <stdexcept>
 
 namespace mneme {
-
-bool recording_enabled() {
-  return mneme_recording_enabled && mneme_recording_enabled();
-}
 
 void annotate(const named &Target, Metadata Md) {
   if (mneme_set_metadata_for_name)

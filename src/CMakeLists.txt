@@ -1,6 +1,6 @@
 
 set(MnemeCoreSrcDir ${CMAKE_CURRENT_SOURCE_DIR})
-set(AnnotationRuntimeSRC MnemeAnnotation.cpp MnemeRecordScope.cpp)
+set(RuntimeSRC MnemeRuntime.cpp MnemeAnnotation.cpp MnemeRecordScope.cpp)
 set(RecordLibSRC MnemeAnnotationInternal.cpp MnemeCrashHandler.cpp MnemeRecordingPolicy.cpp MnemeKernelTimer.cpp)
 
 if (MNEME_ENABLE_HIP)
@@ -48,7 +48,7 @@ if (MNEME_ENABLE_LOGGER)
 endif()
 set_target_properties(mneme_dispatch_tracer PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
 
-add_library(mnemert SHARED ${AnnotationRuntimeSRC})
+add_library(mnemert SHARED ${RuntimeSRC})
 target_include_directories(
  mnemert
   PUBLIC

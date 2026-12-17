@@ -147,7 +147,8 @@ Earlier snapshots and verification settings stay unchanged.
 
 ## Checking whether recording is enabled
 
-`mneme::recording_enabled()` returns true when the recorder is loaded and
+Include `mneme/MnemeRuntime.hpp` to call `mneme::recording_enabled()`.
+It returns true when the recorder is loaded and
 the current rank is enabled. Filters, sampling and scopes can still skip a launch.
 
 ---
