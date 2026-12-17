@@ -156,6 +156,34 @@ Mneme releases names when it sees the allocation freed.
 To reuse a name sooner, call `mneme::unname("density")` before naming another array.
 Earlier snapshots and verification settings stay unchanged.
 
+## Inspecting named arrays in Python
+
+Read the recorded values without replaying a kernel or initializing a GPU.
+
+```python
+from mneme.recorded_execution import RecordedExecution
+
+db = RecordedExecution.from_json("recording.json")
+record_id = next(iter(db))
+recording = db[record_id]
+before = recording.prologue["density"]
+after = recording.epilogue["density"]
+delta = after - before
+
+with recording.prologue.arrays as arrays:
+    print(arrays.keys())
+    print(arrays.metadata("density").shape)
+    density = arrays["density"]
+    pressure = arrays["pressure"]
+```
+
+Each lookup loads the full snapshot into host memory,
+copies the requested array and releases the snapshot.
+Use the `with` block to share one load across several lookups.
+The read-only NumPy copies remain valid afterward.
+Mneme caches metadata after the first load.
+Missing names raise `KeyError`.
+
 ## Checking whether recording is enabled
 
 Include `mneme/MnemeRuntime.hpp` to call `mneme::recording_enabled()`.
