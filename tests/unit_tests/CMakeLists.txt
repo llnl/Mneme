@@ -70,6 +70,8 @@ add_test(NAME Serialize::Blob COMMAND SerializeBlob)
 
 add_executable(RecordingEnabled RecordingEnabled.cpp)
 target_link_libraries(RecordingEnabled PRIVATE mnemert)
+# The preloaded recorder needs the LLVM toolchain's C++ runtime on Matrix.
+set_property(TARGET RecordingEnabled APPEND PROPERTY BUILD_RPATH "${LLVM_INSTALL_DIR}/lib")
 add_dependencies(RecordingEnabled record)
 add_test(NAME RecordingEnabled::Unloaded COMMAND RecordingEnabled disabled)
 add_test(NAME RecordingEnabled::Excluded COMMAND RecordingEnabled disabled)
