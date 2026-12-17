@@ -489,6 +489,57 @@ def test_load_resume_best_counts_trials_and_picks_lowest_verified_metric(tmp_pat
     assert completed == 3
 
 
+@pytest.mark.parametrize("layout", ["flat", "chain"])
+def test_resume_legacy_baseline_and_trial(tmp_path, layout):
+    session = TuningSession(make_options(tmp_path, resume=True))
+    config = make_config()
+
+    def saved_result(time):
+        if layout == "flat":
+            return {
+                "verified": True,
+                "executed": True,
+                "failed": False,
+                "error": "",
+                "exec_time": [time],
+                "metric": time,
+                "gpu_id": 2,
+            }
+        return dict(
+            make_result([time]).to_dict(),
+            chain={"short_circuit": True},
+            gpu_id=2,
+            metric=time,
+        )
+
+    baseline = {"config": config.to_dict(), "result": saved_result(100)}
+    trial = {
+        "trial": 0,
+        "status": "verified",
+        "config": make_config(codegen_opt=2).to_dict(),
+        "result": saved_result(50),
+    }
+    session.store.write_baseline(baseline)
+    session.store.append_trial(trial)
+    executor = RecordingExecutor()
+
+    result, metric = session._evaluate_baseline(executor, config)
+    best, counts, completed = session._load_resume_best(config, result, metric)
+
+    assert not executor.evaluated
+    assert metric == 100
+    assert completed == 1 and counts == {"verified": 1}
+    assert best.trial == 0 and best.speedup == 2
+    assert best.result.gpu_id == 2
+    assert best.result.stages["timing"].result.exec_time == [50]
+    current = best.result.to_dict()
+    assert "chain" not in current and "exec_time" not in current
+    if layout == "chain":
+        assert current["chain_config"] == {"short_circuit": True}
+    assert session.store.load_baseline() == baseline
+    assert list(session.store.load_trials()) == [trial]
+
+
 def test_evaluate_baseline_uses_resumed_metric_without_executor_call(tmp_path):
     session = TuningSession(make_options(tmp_path, resume=True, metric="min", iterations=2))
     session.store.write_baseline(

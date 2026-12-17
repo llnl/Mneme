@@ -437,3 +437,54 @@ def test_failure_state_tracks_current_outcomes_and_experiment_error():
     assert not result.failed
     result.error = "worker crashed"
     assert result.failed
+
+
+def test_flat_result_preserves_measurements_after_mismatch():
+    data = {
+        "verified": False,
+        "noop_verifies": True,
+        "executed": True,
+        "exec_time": [4, 5],
+        "preprocess_ir_time": 0.1,
+        "opt_time": 0.2,
+        "codegen_time": 0.3,
+        "obj_size": 42,
+        "reg_usage": 10,
+        "const_mem_usage": 20,
+        "local_mem_usage": 30,
+        "start_time": "",
+        "end_time": "",
+        "error": "",
+    }
+    result = ExperimentResult.from_dict(data)
+    assert not result.failed
+    assert result.stages["verification"].result == VerificationResult(
+        verified=False, noop_verifies=True
+    )
+    assert result.stages["timing"].result == TimingResult(
+        build=BuildStats(0.1, 0.2, 0.3, 42),
+        exec_time=[4, 5],
+        reg_usage=10,
+        const_mem_usage=20,
+        local_mem_usage=30,
+    )
+    assert ExperimentResult.from_dict(result.to_dict()) == result
+
+
+def test_flat_result_skipped_timing():
+    result = ExperimentResult.from_dict(
+        {"verified": False, "executed": False, "exec_time": [], "error": ""}
+    )
+    assert not result.failed
+    assert result.stages["verification"].result.verified is False
+    assert result.stages["timing"] == StageOutcome.cancelled("timing")
+
+
+@pytest.mark.parametrize("message", ["compile error", ""])
+def test_flat_result_failure_before_verification(message):
+    result = ExperimentResult.from_dict(
+        {"failed": True, "executed": False, "error": message, "verified": False}
+    )
+    assert result.failed
+    assert result.failure_message == (message or "Replay failed without an error message")
+    assert result.stages == {}

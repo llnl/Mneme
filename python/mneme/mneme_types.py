@@ -458,9 +458,49 @@ class ExperimentResult:
         return ""
 
     @classmethod
+    def _from_flat_result(cls, data: Dict[str, Any]) -> "ExperimentResult":
+        """Restore a replay saved before verification and timing became stages."""
+        error = data.get("error") or None
+        if data.get("failed") and not error:
+            error = "Replay failed without an error message"
+        result = cls(gpu_id=data.get("gpu_id", 0), error=error)
+        timed = data.get("executed", False) or bool(data.get("exec_time"))
+
+        # Older errors did not identify the failing stage.
+        if error and not (data.get("verified") or timed):
+            return result
+
+        verification = VerificationResult(
+            verified=data.get("verified", False),
+            noop_verifies=data.get("noop_verifies", False),
+        )
+        result.stages["verification"] = StageOutcome.completed(verification)
+        if timed:
+            timing = TimingResult(
+                build=BuildStats(
+                    preprocess_ir_time=data.get("preprocess_ir_time", 0.0),
+                    opt_time=data.get("opt_time", 0.0),
+                    codegen_time=data.get("codegen_time", 0.0),
+                    obj_size=data.get("obj_size", 0),
+                ),
+                exec_time=data.get("exec_time", []),
+                reg_usage=data.get("reg_usage", 0),
+                const_mem_usage=data.get("const_mem_usage", 0),
+                local_mem_usage=data.get("local_mem_usage", 0),
+            )
+            result.stages["timing"] = StageOutcome.completed(timing)
+        elif not error:
+            result.stages["timing"] = StageOutcome.cancelled("timing")
+        return result
+
+    @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ExperimentResult":
         """Restore the experiment and its typed stage outcomes from nested data."""
         data = copy.deepcopy(data)
+        if "stages" not in data and ("executed" in data or "exec_time" in data):
+            return cls._from_flat_result(data)
+        if "chain" in data:
+            data.setdefault("chain_config", data.pop("chain"))
         data["stages"] = {
             kind: StageOutcome.from_dict(kind, entry)
             for kind, entry in data["stages"].items()
