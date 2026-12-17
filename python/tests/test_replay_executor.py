@@ -866,6 +866,16 @@ def test_execute_orchestrates_verification_and_timing_stages(
     assert outcome.last_artifact.ir_module is not ir
 
 
+@pytest.mark.parametrize("factory", [TimingStage, replay_stages.default_stage_chain])
+@pytest.mark.parametrize(
+    "iterations, warmup, message",
+    [(0, 0, "iterations"), (-1, 2, "iterations"), (3, -1, "warmup")],
+)
+def test_invalid_timing_counts_are_rejected_at_construction(factory, iterations, warmup, message):
+    with pytest.raises(ValueError, match=message):
+        factory(iterations=iterations, warmup=warmup)
+
+
 @pytest.mark.parametrize(
     "stages, message",
     [

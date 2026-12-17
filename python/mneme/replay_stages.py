@@ -349,6 +349,12 @@ class TimingStage(ReplayStage):
     iterations: int = 3
     warmup: int = 2
 
+    def __post_init__(self):
+        if self.iterations < 1:
+            raise ValueError("iterations must be a positive integer")
+        if self.warmup < 0:
+            raise ValueError("warmup must be a non-negative integer")
+
     def prepare_process(self) -> None:
         init_profiler()
 
