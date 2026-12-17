@@ -1,6 +1,7 @@
 """Exercise the native host reader with small recordings made without a GPU."""
 
 import json
+import os
 import pickle
 from struct import pack
 from unittest.mock import patch
@@ -138,3 +139,39 @@ def test_recorded_execution_inspection(tmp_path):
     np.testing.assert_array_equal(restored["T"], before)
     delta = recording.epilogue["T"] - before
     np.testing.assert_array_equal(delta, [[0, 40], [0, 0]])
+
+
+@pytest.mark.parametrize("base", [False, True])
+def test_snapshot_paths(tmp_path, base):
+    path = _snapshot(tmp_path / "pro")
+    invalid = tmp_path / "removed"
+    invalid.touch()
+    for target, error in [(tmp_path, IsADirectoryError), (invalid, FileNotFoundError)]:
+        ref = MemStateRef(
+            path if base else str(target), "kernel", SnapshotType.EPILOGUE,
+            str(target) if base else None,
+        )
+        if target == invalid:
+            invalid.unlink()
+        with pytest.raises(error):
+            ref["T"]
+
+
+def test_unreadable_snapshot(snapshot, tmp_path):
+    path = tmp_path / "pro"
+    path.chmod(0)
+    try:
+        if os.access(path, os.R_OK):
+            pytest.skip("Process can read files without read permissions")
+        with pytest.raises(PermissionError):
+            snapshot["T"]
+    finally:
+        path.chmod(0o600)
+
+
+def test_nonregular_snapshot(snapshot, tmp_path):
+    path = tmp_path / "pro"
+    path.unlink()
+    os.mkfifo(path)
+    with pytest.raises(OSError, match="regular snapshot file"):
+        snapshot["T"]

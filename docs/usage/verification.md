@@ -188,6 +188,8 @@ for recording in db.values():
 
 Mneme caches metadata after the first load.
 Missing names raise `KeyError`.
+The native reader can abort the process on corrupt or unsupported snapshots
+or when a differential snapshot does not match its base.
 
 ## Checking whether recording is enabled
 

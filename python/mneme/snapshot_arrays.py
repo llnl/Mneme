@@ -3,6 +3,7 @@
 import ctypes as ct
 import math
 import os
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from threading import Lock
@@ -61,6 +62,17 @@ ffi.lib.MnemePy_closeHostSnapshot.argtypes = [_HostSnapshot]
 ffi.lib.MnemePy_closeHostSnapshot.restype = None
 
 
+def _check_snapshot_file(path):
+    info = os.stat(path)
+    if stat.S_ISDIR(info.st_mode):
+        raise IsADirectoryError(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"Expected a regular snapshot file: {path}")
+    # Check read permissions before handing the path to the fatal native reader.
+    with open(path, "rb"):
+        pass
+
+
 class SnapshotArrays(Mapping[str, np.ndarray]):
     """Cache layout information and share a host snapshot inside a with block."""
 
@@ -95,10 +107,9 @@ class SnapshotArrays(Mapping[str, np.ndarray]):
                 self._host = None
 
     def _open(self):
-        # The native reader treats missing files as fatal.
-        os.stat(self._filename)
+        _check_snapshot_file(self._filename)
         if self._base:
-            os.stat(self._base)
+            _check_snapshot_file(self._base)
         views = ct.POINTER(_ArrayView)()
         count = ct.c_size_t()
         host = ffi.lib.MnemePy_openHostSnapshot(
