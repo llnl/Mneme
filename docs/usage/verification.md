@@ -166,19 +166,26 @@ from mneme.recorded_execution import RecordedExecution
 db = RecordedExecution.from_json("recording.json")
 
 for recording in db.values():
-    with recording.prologue.arrays as arrays:
-        before = arrays["density"]
-        pressure = arrays["pressure"]
-
+    before = recording.prologue["density"]
     after = recording.epilogue["density"]
     delta = after - before
     print(delta.shape, abs(delta).max())
 ```
 
-Each lookup loads the full snapshot into host memory,
+Each direct lookup loads the full snapshot into host memory,
 copies the requested array and releases the snapshot.
-Use the `with` block to share one load across several lookups.
-The read-only NumPy copies remain valid afterward.
+To read several arrays from the same snapshot, use `with` to load it once.
+
+```python
+for recording in db.values():
+    with recording.prologue.arrays as arrays:
+        density = arrays["density"]
+        pressure = arrays["pressure"]
+
+    # The snapshot has been released. Both read-only NumPy copies are still valid.
+    print(density.mean(), pressure.mean())
+```
+
 Mneme caches metadata after the first load.
 Missing names raise `KeyError`.
 
