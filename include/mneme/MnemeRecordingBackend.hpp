@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 
@@ -293,6 +294,18 @@ public:
                 Name, Ptr);
     registerView(*Owner, Bytes.value_or(Owner->It->second.getSize()), DType,
                  std::move(Name));
+  }
+
+  void setMetadataForName(const std::string &Name, Metadata Md) override {
+    auto It = NamedAllocations.find(Name);
+    if (It == NamedAllocations.end())
+      throw std::invalid_argument("Unknown named array '" + Name + "'");
+
+    auto &Blob = AllocatedBlobs.at(It->second);
+    auto Status = Blob.setNamedAnnotation(Name, std::move(Md));
+    if (Status != AnnotationStatus::Ok)
+      LOG_FATAL("Cannot annotate named array '{}': {}", Name,
+                describeAnnotationStatus(Status));
   }
 
   bool setMetadataForPointer(const void *ptr, Metadata md) override {

@@ -14,6 +14,17 @@ int main(int argc, char **argv) {
 
   mneme::unname("missing");
 
+  bool Rejected = false;
+  try {
+    mneme::annotate(mneme::named("missing"), {.threshold = 0.1});
+  } catch (const std::invalid_argument &) {
+    Rejected = true;
+  }
+  if (Rejected != Expected) {
+    std::cerr << "Unexpected result for an unknown named array\n";
+    return 1;
+  }
+
   struct Particle {};
   Particle Value;
   mneme::Metadata Md;

@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <sys/types.h>
 #include <utility>
@@ -370,6 +371,21 @@ public:
     }
     NamedViews.push_back(std::move(View));
     return NamedViewStatus::Ok;
+  }
+
+  AnnotationStatus setNamedAnnotation(const std::string &Name, Metadata Md) {
+    if (Md.tag && *Md.tag != Name)
+      throw std::invalid_argument("Cannot rename '" + Name +
+                                  "' through an annotation");
+    for (const auto &View : NamedViews) {
+      if (View.Name != Name)
+        continue;
+      Md.tag.reset();
+      Md.builtin = View.DType;
+      auto Bytes = *View.endOffset(Size) - View.Offset;
+      return setAnnotation({View.Offset, Bytes}, std::move(Md));
+    }
+    throw std::logic_error("Missing named view for '" + Name + "'");
   }
 
   std::string verificationName(const MemoryAnnotation &Region) const {

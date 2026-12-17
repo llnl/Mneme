@@ -242,6 +242,14 @@ template <class T> inline void name(Span<T> Region, std::string Name) {
       builtin_dtype_of<std::remove_cv_t<T>>::value, std::move(Name));
 }
 
+struct named {
+  explicit named(std::string Name) : Name(std::move(Name)) {}
+  std::string Name;
+};
+
+// Apply verification settings to the view registered under this name.
+void annotate(const named &Target, Metadata Md);
+
 // Primary user API: annotate a pointer with metadata.
 void annotate(const void *ptr, Metadata md);
 

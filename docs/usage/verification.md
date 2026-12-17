@@ -128,6 +128,15 @@ mneme::name(mneme::Span(d_workspace, N), "density");
 mneme::name(mneme::Span(d_workspace + N, N), "pressure");
 ```
 
+Use `mneme::named` to set a tolerance without the original pointer.
+
+```cpp
+mneme::annotate(mneme::named("pressure"), {.threshold = 1e-6});
+```
+
+This checks just the named span using its registered element type.
+During recording, an unknown name or a conflicting `.tag` raises `std::invalid_argument`.
+
 Names must be nonempty and unique within a snapshot.
 Named arrays must have a supported element type and cannot overlap.
 You can repeat the same name for the same array.

@@ -210,6 +210,11 @@ void mneme_name_view(const void *Ptr, std::optional<std::size_t> Bytes,
   mneme.nameView(Ptr, Bytes, DType, std::move(Name));
 }
 
+void mneme_set_metadata_for_name(const std::string &Name, mneme::Metadata Md) {
+  auto &mneme = MnemeRecorderHIPPreload::instance();
+  mneme.setMetadataForName(Name, std::move(Md));
+}
+
 bool mneme_set_metadata_for_ptr(const void *ptr, mneme::Metadata md) {
   auto &mneme = MnemeRecorderHIPPreload::instance();
   return mneme.setMetadataForPointer(ptr, std::move(md));

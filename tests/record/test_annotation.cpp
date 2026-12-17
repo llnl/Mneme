@@ -95,6 +95,8 @@ int main() {
   mneme::name(mneme::Span(workspace, N / 2), "test_ptr");
   mneme::name(d_ptr, "scratch");
 
+  mneme::annotate(mneme::named("pressure"), {.threshold = 0.125});
+
   annotation_kernel<<<1, AliasLen>>>(d_alias, AliasLen);
 
   auto EC = MnemeDeviceRT::DeviceErrorCheck(MnemeDeviceRT::DeviceSynchronize());
@@ -116,9 +118,10 @@ int main() {
 // CHECK-RR: DemangledName: annotation_kernel(float*, int)
 // CHECK-RR: NumModules: 1
 // CHECK-RR: NumInstances: 1
-// CHECK-RR: {{^}}Annotation: offset=0 extent=64 threshold=0.001 threshold_kind=1 builtin=9 norm=3{{$}}
-// CHECK-RR-NEXT: {{^}}Annotation: offset=64 extent=96 threshold=0.002 threshold_kind=1 builtin=9 norm=2{{$}}
-// CHECK-RR-NEXT: {{^}}Annotation: offset=160 extent=96 threshold=0.001 threshold_kind=1 builtin=9 norm=3{{$}}
+// CHECK-RR-DAG: {{^}}Annotation: offset=0 extent=64 threshold=0.001 threshold_kind=1 builtin=9 norm=3{{$}}
+// CHECK-RR-DAG: {{^}}Annotation: offset=64 extent=96 threshold=0.002 threshold_kind=1 builtin=9 norm=2{{$}}
+// CHECK-RR-DAG: {{^}}Annotation: offset=160 extent=96 threshold=0.001 threshold_kind=1 builtin=9 norm=3{{$}}
+// CHECK-RR-DAG: {{^}}Annotation: offset=128 extent=128 threshold=0.125 threshold_kind=0 builtin=9 norm=0{{$}}
 // CHECK-RR-DAG: NamedView: scratch offset=0 builtin=9 shape=[64]
 // CHECK-RR-DAG: NamedView: test_ptr offset=0 builtin=9 shape=[32]
 // CHECK-RR-DAG: NamedView: pressure offset=128 builtin=9 shape=[32]

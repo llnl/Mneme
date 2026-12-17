@@ -55,6 +55,10 @@ public:
     Backend->nameView(Ptr, Bytes, DType, std::move(Name));
   }
 
+  void setMetadataForName(const std::string &Name, Metadata Md) {
+    Backend->setMetadataForName(Name, std::move(Md));
+  }
+
   bool setMetadataForPointer(const void *ptr, Metadata md) {
     return Backend->setMetadataForPointer(ptr, std::move(md));
   }

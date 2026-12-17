@@ -57,6 +57,27 @@ bool checkNamedViews() {
       Blob.setAnnotation({0, 64}, Md) != AnnotationStatus::Ok ||
       Blob.verificationName(Blob.annotationAt(0)) != First.Name)
     return false;
+  Metadata Pressure;
+  Pressure.threshold = 0.125;
+  Pressure.tag = Second.Name;
+  if (Blob.setNamedAnnotation(Second.Name, Pressure) != AnnotationStatus::Ok)
+    return false;
+  const auto &Region = Blob.annotationAt(64);
+  if (Region.Range != ByteSpan{64, 64} || Region.MD.tag ||
+      Region.MD.builtin != Second.DType ||
+      Region.MD.threshold != Pressure.threshold ||
+      Blob.annotationAt(0).MD.threshold != Md.threshold ||
+      Blob.getNamedViews() != Expected)
+    return false;
+
+  Pressure.tag = First.Name;
+  try {
+    Blob.setNamedAnnotation(Second.Name, Pressure);
+    std::cerr << "Accepted a conflicting tag on a named view\n";
+    return false;
+  } catch (const std::invalid_argument &) {
+  }
+
   Blob.removeNamedView(First.Name);
   Blob.removeNamedView(First.Name);
   if (Blob.getNamedViews() != std::vector<NamedView>{Second} ||
