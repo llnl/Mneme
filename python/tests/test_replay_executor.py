@@ -297,7 +297,7 @@ def test_trace_pipeline_covers_stages_and_preserves_execution(
     comparison, = [e for e in events if e["name"] == "verify.compare"]
     assert comparison["args"]["verified"] is verified
     timing, = [e for e in events if e["name"] == "execution.timing"]
-    assert timing["args"] == {"iterations": 3, "warmup": 2}
+    assert timing["args"] == {"iterations": 3, "warmup": 2, "kernel_timing": True}
     assert len(flushes) >= 5
 
 
@@ -322,7 +322,9 @@ def test_failed_stage_is_recorded_traced_and_cancels_later_stages(monkeypatch):
         "verification": StageOutcome.failed(
             "verification", "build failed", {"record_build_stats": False}
         ),
-        "timing": StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
+        "timing": StageOutcome.cancelled(
+            "timing", {"iterations": 3, "warmup": 2, "kernel_timing": True}
+        ),
     }
     assert outcome.last_artifact is None
     assert isinstance(outcome.exception, RuntimeError)
@@ -789,10 +791,17 @@ def test_stages_record_resource_usage_and_noop_verifies(monkeypatch, record_buil
         pytest.param(False, False, False, id="time-after-failure"),
     ],
 )
+@pytest.mark.parametrize("kernel_timing", [True, False])
 def test_execute_orchestrates_verification_and_timing_stages(
-    monkeypatch, has_auto_init, verified, short_circuit
+    monkeypatch, has_auto_init, verified, short_circuit, kernel_timing
 ):
     mod = _reload_executor_module(monkeypatch)
+    if not kernel_timing:
+        def unexpected_profiler(*args):
+            pytest.fail("Untimed replay must not initialize or use the internal profiler")
+
+        monkeypatch.setattr(replay_stages, "init_profiler", unexpected_profiler)
+        monkeypatch.setattr(replay_stages, "GpuKernelTimer", unexpected_profiler)
 
     class Snapshot(FakeSnapshot):
         def __eq__(self, other):
@@ -831,7 +840,7 @@ def test_execute_orchestrates_verification_and_timing_stages(
         record_id="rid",
         device_id=3,
         stage_chain=replay_stages.default_stage_chain(
-            iterations=3, short_circuit=short_circuit
+            iterations=3, short_circuit=short_circuit, kernel_timing=kernel_timing
         ),
     ) as executor:
         outcome = executor.execute(mod.ExperimentConfiguration(), ir)
@@ -844,10 +853,15 @@ def test_execute_orchestrates_verification_and_timing_stages(
     assert (outcome.result.stages["timing"].status is StageStatus.COMPLETED) is timed
     if not timed:
         assert outcome.result.stages["timing"] == StageOutcome.cancelled(
-            "timing", {"iterations": 3, "warmup": 2}
+            "timing", {"iterations": 3, "warmup": 2, "kernel_timing": kernel_timing}
         )
     else:
-        assert outcome.result.stages["timing"].config == {"iterations": 3, "warmup": 2}
+        assert outcome.result.stages["timing"].config == {
+            "iterations": 3, "warmup": 2, "kernel_timing": kernel_timing
+        }
+        timing = outcome.result.stages["timing"].result
+        assert timing.exec_time == ([2, 3, 4] if kernel_timing else [])
+        assert timing.reg_usage == device_func.reg_usage
     assert len(builds) == (2 if has_auto_init and timed else 1)
 
     verification_ir, verification_buffer = builds[0]

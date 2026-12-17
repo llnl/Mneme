@@ -331,10 +331,10 @@ class VerificationStage(ReplayStage):
 @dataclass(frozen=True)
 class TimingStage(ReplayStage):
     """
-    Time ``warmup + iterations`` launches of the kernel and read its resource usage.
+    Run ``warmup + iterations`` launches and read the kernel's resource usage.
 
     The kernel is built with Clang's auto-init memsets removed. Only measurements after
-    warmup are returned.
+    warmup are returned when internal timing is enabled.
 
     Attributes
     ----------
@@ -342,12 +342,17 @@ class TimingStage(ReplayStage):
         Number of measured launches.
     warmup : int
         Number of launches before the measured ones.
+    kernel_timing : bool
+        Whether to initialize the internal profiler and collect GPU timings.
+        When false, launches and resource measurements still run, but
+        ``exec_time`` is empty so an external profiler can own GPU profiling.
     """
 
     kind: ClassVar[str] = TimingResult.kind
 
     iterations: int = 3
     warmup: int = 2
+    kernel_timing: bool = True
 
     def __post_init__(self):
         if self.iterations < 1:
@@ -356,17 +361,23 @@ class TimingStage(ReplayStage):
             raise ValueError("warmup must be a non-negative integer")
 
     def prepare_process(self) -> None:
-        init_profiler()
+        if self.kernel_timing:
+            init_profiler()
 
     def execute(self, experiment: ReplayExperiment) -> TimingResult:
         artifact = experiment.build(BuildVariant(purge_autoinit=True))
         launches = self.iterations + self.warmup
         with experiment.load(artifact) as kernel:
-            with GpuKernelTimer(kernel.name, launches) as timer:
+            measurements = []
+            if self.kernel_timing:
+                with GpuKernelTimer(kernel.name, launches) as timer:
+                    kernel.launch(launches)
+                measurements = timer.measurements[self.warmup:launches]
+            else:
                 kernel.launch(launches)
             return TimingResult(
                 build=artifact.stats,
-                exec_time=timer.measurements[self.warmup:launches],
+                exec_time=measurements,
                 reg_usage=kernel.reg_usage,
                 const_mem_usage=kernel.const_mem,
                 local_mem_usage=kernel.local_mem,
@@ -478,13 +489,16 @@ class StageChain:
 
 
 def default_stage_chain(
-    iterations: int = 3, warmup: int = 2, short_circuit: bool = False
+    iterations: int = 3,
+    warmup: int = 2,
+    short_circuit: bool = False,
+    kernel_timing: bool = True,
 ) -> StageChain:
     """The chain Mneme executes by default: verification, then timing."""
     return StageChain(
         (
             VerificationStage(),
-            TimingStage(iterations=iterations, warmup=warmup),
+            TimingStage(iterations=iterations, warmup=warmup, kernel_timing=kernel_timing),
         ),
         short_circuit=short_circuit,
     )
