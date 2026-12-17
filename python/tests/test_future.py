@@ -4,7 +4,10 @@ import threading
 import time
 import pytest
 
-from mneme.mneme_types import ExperimentConfiguration, ExperimentResult
+from mneme.mneme_types import (
+    ExperimentConfiguration,
+    ExperimentResult,
+)
 from mneme.futures import EvalFuture
 
 
@@ -23,7 +26,7 @@ def test_notify_when_done_signals_early_and_late_registrations(failed):
     if failed:
         fut.set_error("worker failed")
     else:
-        fut.set_result(ExperimentResult(executed=True))
+        fut.set_result(ExperimentResult())
 
     late = threading.Event()
     fut.notify_when_done(late)
@@ -45,7 +48,7 @@ def test_result_timeout_returns_none_when_not_done():
 
 def test_set_result_unblocks_and_returns_result():
     fut = EvalFuture(job_id=1, config=ExperimentConfiguration())
-    res = ExperimentResult(exec_time=[1, 2, 3], executed=True, verified=True)
+    res = ExperimentResult()
 
     def worker():
         time.sleep(0.05)
@@ -77,13 +80,13 @@ def test_set_error_without_result_returns_error_result_and_does_not_raise():
     assert isinstance(out, ExperimentResult)
     assert out.error == "boom"
     assert out.failed is True
-    assert out.executed is False
+    assert not out.stages
     assert fut.done() is True
 
 
 def test_set_error_after_result_raises_and_attaches_error_to_result():
     fut = EvalFuture(job_id=1, config=ExperimentConfiguration())
-    res = ExperimentResult(exec_time=[42], executed=True, verified=False)
+    res = ExperimentResult()
 
     def worker():
         time.sleep(0.05)
@@ -101,12 +104,13 @@ def test_set_error_after_result_raises_and_attaches_error_to_result():
 
     # Error should be attached to the stored result.
     assert res.error == "kaboom"
+    assert res.failed
     assert fut.done() is True
 
 
 def test_result_returns_immediately_when_already_done():
     fut = EvalFuture(job_id=1, config=ExperimentConfiguration())
-    res = ExperimentResult(exec_time=[5], executed=True)
+    res = ExperimentResult()
     fut.set_result(res)
 
     t0 = time.time()
