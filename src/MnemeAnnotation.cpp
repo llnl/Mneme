@@ -24,10 +24,10 @@ void unname(const std::string &Name) {
 
 namespace detail {
 
-void name_impl(const void *Ptr, std::optional<std::size_t> Bytes,
+void name_impl(const void *Ptr, Span<const std::uint64_t> Shape,
                BuiltinDType DType, std::string Name) {
   if (mneme_name_view)
-    mneme_name_view(Ptr, Bytes, DType, std::move(Name));
+    mneme_name_view(Ptr, Shape, DType, std::move(Name));
 }
 
 std::size_t checked_bytes(std::size_t Count, std::size_t Width) {

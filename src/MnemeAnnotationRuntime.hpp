@@ -6,7 +6,7 @@
 
 extern "C" {
 void mneme_unname_view(const std::string &Name) __attribute__((weak));
-void mneme_name_view(const void *Ptr, std::optional<std::size_t> Bytes,
+void mneme_name_view(const void *Ptr, mneme::Span<const std::uint64_t> Shape,
                      mneme::BuiltinDType DType, std::string Name)
     __attribute__((weak));
 void mneme_set_metadata_for_name(const std::string &Name, mneme::Metadata Md)

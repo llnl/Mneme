@@ -132,21 +132,28 @@ class RecordingBackend final : public RecorderBackend<VendorTypes> {
 
   void registerView(OwningBlob Owner, size_t Bytes, BuiltinDType DType,
                     std::string Name) {
-    auto &[BasePtr, Blob] = *Owner.It;
     auto Width = builtinByteWidth(DType);
     if (!Width || Bytes % Width)
       LOG_FATAL("named array '{}' does not contain a whole number of elements",
                 Name);
+    const uint64_t Count = Bytes / Width;
+    registerView(Owner, {&Count, 1}, DType, std::move(Name));
+  }
+
+  void registerView(OwningBlob Owner, Span<const uint64_t> Shape,
+                    BuiltinDType DType, std::string Name) {
+    auto &[BasePtr, Blob] = *Owner.It;
     auto [It, Inserted] = NamedAllocations.emplace(Name, BasePtr);
     if (!Inserted && It->second != BasePtr)
       LOG_FATAL("named array '{}' already belongs to another allocation", Name);
-    switch (Blob.addNamedView({Name, Owner.Offset, DType, {Bytes / Width}})) {
+    NamedView View{
+        Name, Owner.Offset, DType, {Shape.data(), Shape.data() + Shape.size()}};
+    switch (Blob.addNamedView(std::move(View))) {
     case NamedViewStatus::Ok:
       return;
     case NamedViewStatus::Invalid:
-      LOG_FATAL(
-          "invalid named array '{}' offset={} bytes={} allocation_size={}",
-          Name, Owner.Offset, Bytes, Blob.getSize());
+      LOG_FATAL("invalid named array '{}' offset={} allocation_size={}", Name,
+                Owner.Offset, Blob.getSize());
     case NamedViewStatus::DuplicateName:
       LOG_FATAL("named array '{}' already describes a different view", Name);
     case NamedViewStatus::Overlap:
@@ -282,18 +289,19 @@ public:
     NamedAllocations.erase(It);
   }
 
-  void nameView(const void *Ptr, std::optional<size_t> Bytes,
+  void nameView(const void *Ptr, Span<const std::uint64_t> Shape,
                 BuiltinDType DType, std::string Name) override {
     auto Owner = findOwningBlob(Ptr);
     if (!Owner)
       LOG_FATAL("named array '{}' ptr={} is not inside a recorded allocation",
                 Name, Ptr);
-    if (!Bytes && Owner->Offset)
+    if (Shape.size())
+      return registerView(*Owner, Shape, DType, std::move(Name));
+    if (Owner->Offset)
       LOG_FATAL("named array '{}' ptr={} is not the start of a recorded "
                 "allocation; use mneme::Span for a region",
                 Name, Ptr);
-    registerView(*Owner, Bytes.value_or(Owner->It->second.getSize()), DType,
-                 std::move(Name));
+    registerView(*Owner, Owner->It->second.getSize(), DType, std::move(Name));
   }
 
   void setMetadataForName(const std::string &Name, Metadata Md) override {

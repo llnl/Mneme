@@ -10,6 +10,31 @@ constexpr auto Vendor = DeviceVendors::HIP;
 constexpr auto Vendor = DeviceVendors::CUDA;
 #endif
 
+bool checkMDSpan() {
+  static constexpr double Data[25] = {};
+  constexpr MDSpan Region(Data + 1, 2, 3u, std::size_t{4});
+  static_assert(Region.data() == Data + 1);
+  static_assert(Region.size() == 24 &&
+                Region.size_bytes() == 24 * sizeof(double));
+  static_assert(Region.shape()[0] == 2 && Region.shape()[1] == 3 &&
+                Region.shape()[2] == 4);
+
+  for (int Dim : {0, -1}) {
+    try {
+      MDSpan Invalid(Data, 1, Dim);
+      return false;
+    } catch (const std::invalid_argument &) {
+    }
+  }
+
+  try {
+    MDSpan TooLarge(Data, SIZE_MAX / sizeof(double), 2);
+    return false;
+  } catch (const std::overflow_error &) {
+  }
+  return true;
+}
+
 bool checkNamedViews() {
   using Status = NamedViewStatus;
   MnemeMemoryBlob<Vendor> Blob(128, nullptr, 128);
@@ -43,6 +68,7 @@ bool checkNamedViews() {
       {"offset", UINT64_MAX, BuiltinDType::U8, {1}},
       {"unaligned", 2, BuiltinDType::F32, {1}},
       {"past_end", 64, BuiltinDType::F64, {9}},
+      {"past_end_2d", 64, BuiltinDType::F64, {3, 3}},
       {"unknown", 0, static_cast<BuiltinDType>(255), {1}}};
   for (const auto &View : Invalid) {
     if (Blob.addNamedView(View) != Status::Invalid ||
@@ -160,7 +186,8 @@ bool checkSnapshots(bool Legacy) {
 }
 
 int main() {
-  if (!checkNamedViews() || !checkSnapshots(true) || !checkSnapshots(false)) {
+  if (!checkMDSpan() || !checkNamedViews() || !checkSnapshots(true) ||
+      !checkSnapshots(false)) {
     std::cerr << "Named view validation or snapshot decoding failed\n";
     return 1;
   }

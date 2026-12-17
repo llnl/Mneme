@@ -50,9 +50,9 @@ public:
 
   void unnameView(const std::string &Name) { Backend->unnameView(Name); }
 
-  void nameView(const void *Ptr, std::optional<size_t> Bytes,
+  void nameView(const void *Ptr, Span<const std::uint64_t> Shape,
                 BuiltinDType DType, std::string Name) {
-    Backend->nameView(Ptr, Bytes, DType, std::move(Name));
+    Backend->nameView(Ptr, Shape, DType, std::move(Name));
   }
 
   void setMetadataForName(const std::string &Name, Metadata Md) {

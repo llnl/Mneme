@@ -54,7 +54,7 @@ public:
   virtual ~RecorderBackend() = default;
 
   virtual void unnameView(const std::string &Name) = 0;
-  virtual void nameView(const void *Ptr, std::optional<size_t> Bytes,
+  virtual void nameView(const void *Ptr, Span<const std::uint64_t> Shape,
                         BuiltinDType DType, std::string Name) = 0;
   virtual void setMetadataForName(const std::string &Name, Metadata Md) = 0;
   virtual bool setMetadataForPointer(const void *ptr, Metadata md) = 0;
