@@ -19,19 +19,8 @@ bool checkMDSpan() {
   static_assert(Region.shape()[0] == 2 && Region.shape()[1] == 3 &&
                 Region.shape()[2] == 4);
 
-  for (int Dim : {0, -1}) {
-    try {
-      MDSpan Invalid(Data, 1, Dim);
-      return false;
-    } catch (const std::invalid_argument &) {
-    }
-  }
-
-  try {
-    MDSpan TooLarge(Data, SIZE_MAX / sizeof(double), 2);
-    return false;
-  } catch (const std::overflow_error &) {
-  }
+  static_assert(noexcept(MDSpan(Data, 1, -1)));
+  static_assert(MDSpan(Data, SIZE_MAX, 2, 0).size_bytes() == 0);
   return true;
 }
 

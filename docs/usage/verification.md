@@ -129,7 +129,9 @@ mneme::name(mneme::Span(d_workspace + N, N), "pressure");
 ```
 
 Use `mneme::MDSpan` with `name` or `annotate` for contiguous row-major arrays.
-Pass positive dimensions with the fastest-varying dimension last.
+Pass the fastest-varying dimension last.
+Mneme skips empty arrays (any dimension is zero).
+During recording, Mneme rejects negative dimensions and byte sizes that overflow.
 The entire array must fit in one allocation.
 
 ```cpp

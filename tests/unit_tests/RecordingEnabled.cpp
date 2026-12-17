@@ -4,12 +4,36 @@
 #include <stdexcept>
 #include <string_view>
 
+template <class Error, class View>
+bool checkView(const View &Region, bool ShouldThrow) {
+  auto Check = [ShouldThrow](auto Operation) {
+    try {
+      Operation();
+      return !ShouldThrow;
+    } catch (const Error &) {
+      return ShouldThrow;
+    }
+  };
+  return Check([&] { mneme::name(Region, "test"); }) &&
+         Check([&] { mneme::annotate(Region, {}); }) &&
+         Check([&] { mneme::annotate(Region, {.tag = "test"}); });
+}
+
 int main(int argc, char **argv) {
   if (argc != 2)
     return 1;
   bool Expected = std::string_view(argv[1]) == "enabled";
   if (mneme::recording_enabled() != Expected) {
     std::cerr << "Expected recording to be " << argv[1] << '\n';
+    return 1;
+  }
+
+  double *Ptr = nullptr;
+  if (!checkView<std::exception>(mneme::MDSpan(Ptr, 2, 0), false) ||
+      !checkView<std::exception>(mneme::MDSpan(Ptr, SIZE_MAX, 2, 0), false) ||
+      !checkView<std::invalid_argument>(mneme::MDSpan(Ptr, 2, -1), Expected) ||
+      !checkView<std::overflow_error>(mneme::MDSpan(Ptr, SIZE_MAX, 2), Expected)) {
+    std::cerr << "Unexpected MDSpan validation result\n";
     return 1;
   }
 
