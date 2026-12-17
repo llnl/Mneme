@@ -27,13 +27,6 @@ class ArrayMetadata:
         return self.dtype.itemsize * math.prod(self.shape)
 
 
-# BuiltinDType in MnemeAnnotation.hpp, in enum order.
-_DTYPES = tuple(
-    np.dtype(code)
-    for code in ("u1", "i1", "u2", "i2", "u4", "i4", "u8", "i8", "f2", "f4", "f8")
-)
-
-
 class _ArrayView(ct.Structure):
     _fields_ = [
         ("name", ct.c_void_p),
@@ -43,13 +36,15 @@ class _ArrayView(ct.Structure):
         ("offset", ct.c_uint64),
         ("address", ct.c_size_t),
         ("data", ct.c_void_p),
-        ("dtype", ct.c_uint8),
+        ("dtype", ct.c_char_p),
     ]
 
     def metadata(self):
+        if self.dtype is None:
+            raise ValueError("Unsupported Mneme array dtype")
         return ArrayMetadata(
             ct.string_at(self.name, self.name_size).decode("utf-8", "surrogateescape"),
-            _DTYPES[self.dtype],
+            np.dtype(self.dtype.decode("ascii")),
             tuple(self.shape[: self.rank]),
             self.offset,
             self.address,

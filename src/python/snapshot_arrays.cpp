@@ -5,7 +5,35 @@
 using namespace mneme;
 
 namespace {
-// All pointers in this descriptor borrow storage from HostSnapshot.
+const char *numpyDType(BuiltinDType Type) {
+  switch (Type) {
+  case BuiltinDType::U8:
+    return "uint8";
+  case BuiltinDType::U16:
+    return "uint16";
+  case BuiltinDType::U32:
+    return "uint32";
+  case BuiltinDType::U64:
+    return "uint64";
+  case BuiltinDType::I8:
+    return "int8";
+  case BuiltinDType::I16:
+    return "int16";
+  case BuiltinDType::I32:
+    return "int32";
+  case BuiltinDType::I64:
+    return "int64";
+  case BuiltinDType::F16:
+    return "float16";
+  case BuiltinDType::F32:
+    return "float32";
+  case BuiltinDType::F64:
+    return "float64";
+  }
+  return nullptr;
+}
+
+// Name, Shape and Data borrow storage from HostSnapshot.
 struct ArrayView {
   const char *Name;
   size_t NameSize;
@@ -14,7 +42,7 @@ struct ArrayView {
   uint64_t Offset;
   uintptr_t Address;
   const uint8_t *Data;
-  BuiltinDType DType;
+  const char *DType;
 };
 
 struct HostSnapshot {
@@ -40,7 +68,7 @@ MnemePy_openHostSnapshot(const char *Kernel, const char *File, const char *Base,
           {View.Name.data(), View.Name.size(), View.Shape.data(),
            View.Shape.size(), View.Offset,
            reinterpret_cast<uintptr_t>(Address) + View.Offset,
-           Blob.getHostData() + View.Offset, View.DType});
+           Blob.getHostData() + View.Offset, numpyDType(View.DType)});
     }
   }
   *Arrays = Host->Arrays.data();
