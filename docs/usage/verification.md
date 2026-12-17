@@ -164,17 +164,15 @@ Read the recorded values without replaying a kernel or initializing a GPU.
 from mneme.recorded_execution import RecordedExecution
 
 db = RecordedExecution.from_json("recording.json")
-record_id = next(iter(db))
-recording = db[record_id]
-before = recording.prologue["density"]
-after = recording.epilogue["density"]
-delta = after - before
 
-with recording.prologue.arrays as arrays:
-    print(arrays.keys())
-    print(arrays.metadata("density").shape)
-    density = arrays["density"]
-    pressure = arrays["pressure"]
+for recording in db.values():
+    with recording.prologue.arrays as arrays:
+        before = arrays["density"]
+        pressure = arrays["pressure"]
+
+    after = recording.epilogue["density"]
+    delta = after - before
+    print(delta.shape, abs(delta).max())
 ```
 
 Each lookup loads the full snapshot into host memory,
