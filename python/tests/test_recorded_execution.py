@@ -156,6 +156,10 @@ def test_memstate_matches_unlaunched_uses_ffi():
 #                      RecordedExecution Tests
 # ======================================================================
 
+RUN_ID = "a" * 32
+PROCESS_ID = "b" * 32
+
+
 @pytest.mark.parametrize("with_source", [False, True])
 def test_recorded_execution_to_dict(with_source):
     fake_instance = MagicMock()
@@ -179,6 +183,9 @@ def test_recorded_execution_to_dict(with_source):
         arg_names=["a0"],
         specializations=[True],
         kernel_instances={"hashX": fake_instance},
+        run_id=RUN_ID,
+        process_id=PROCESS_ID,
+        rank=None,
         **source_kwargs,
     )
 
@@ -213,6 +220,9 @@ def test_recorded_execution_link_llvm_modules_calls_jit():
             ["x"],
             [True, False],
             {},
+            run_id=RUN_ID,
+            process_id=PROCESS_ID,
+            rank=None,
         )
 
         out = r.link_llvm_modules(prune=True, internalize=False)
@@ -260,6 +270,9 @@ def test_recorded_execution_from_json_reconstructs(tmp_path, path_style, with_so
 
     data = {
         "StaticHash": "S",
+        "RunId": RUN_ID,
+        "ProcessId": PROCESS_ID,
+        "Rank": None,
         "KernelName": "K",
         "DemangledName": "DK",
         "Modules": modules,
@@ -275,6 +288,9 @@ def test_recorded_execution_from_json_reconstructs(tmp_path, path_style, with_so
                 "BlockDims": {"x": 1, "y": 2, "z": 3},
                 "GridDims": {"x": 4, "y": 5, "z": 6},
                 "Occurrences": 3,
+                "OccurrenceId": 1,
+                "DeviceId": 0,
+                "StreamHandle": "0x0",
                 "Prologue": prologue,
                 "Epilogue": epilogue,
             }
@@ -335,6 +351,9 @@ def test_recorded_execution_kernel_source_slices_recorded_copy(tmp_path):
         source_kwargs.setdefault("source_copy", str(copy_path))
         return RecordedExecution(
             "S", "K", "DK", ["a.ll"], ["x"], [True], {},
+            run_id=RUN_ID,
+            process_id=PROCESS_ID,
+            rank=None,
             **source_kwargs,
         )
 
@@ -398,6 +417,9 @@ def test_to_json_relativizes_in_dir_files_only(tmp_path, layout):
         occ=1,
         prologue_fn=str(pro_path),
         epilogue_fn=str(epi_path),
+        occurrence_id=1,
+        device_id=0,
+        stream_handle="0x0",
     )
 
     r = RecordedExecution(
@@ -408,6 +430,9 @@ def test_to_json_relativizes_in_dir_files_only(tmp_path, layout):
         arg_names=["x"],
         specializations=[True],
         kernel_instances={"H": instance},
+        run_id=RUN_ID,
+        process_id=PROCESS_ID,
+        rank=None,
     )
 
     json_path = json_dir / "db.json"
@@ -435,6 +460,9 @@ def _write_counted_record(tmp_path, instance_fields=None, **fields):
 
     data = {
         "StaticHash": "S",
+        "RunId": RUN_ID,
+        "ProcessId": PROCESS_ID,
+        "Rank": 3,
         "KernelName": "K",
         "DemangledName": "DK",
         "Modules": [mod_path.name],
@@ -447,6 +475,9 @@ def _write_counted_record(tmp_path, instance_fields=None, **fields):
                 "BlockDims": {"x": 32, "y": 1, "z": 1},
                 "GridDims": {"x": 1, "y": 1, "z": 1},
                 "Occurrences": 3,
+                "OccurrenceId": 9,
+                "DeviceId": 1,
+                "StreamHandle": "0x123",
                 "Prologue": pro_path.name,
                 "Epilogue": epi_path.name,
                 **(instance_fields or {}),
@@ -469,9 +500,13 @@ def test_recorded_execution_loads_launch_counts(tmp_path):
     r = RecordedExecution.from_json(str(json_path))
 
     assert r.total_launches == 7
+    assert (r.run_id, r.process_id, r.rank) == (RUN_ID, PROCESS_ID, 3)
     assert list(r) == ["H"]
     assert r["H"].occ == 3
     assert r["H"].launch_index == 5
+    assert (r["H"].occurrence_id, r["H"].device_id, r["H"].stream_handle) == (
+        9, 1, "0x123"
+    )
     assert r["H"].record_id == "H"
     assert r["H"].dynamic_hash == "D"
 
@@ -479,8 +514,14 @@ def test_recorded_execution_loads_launch_counts(tmp_path):
     r.to_json(str(out_path))
     written = json.loads(out_path.read_text())
     assert written["TotalLaunches"] == 7
+    assert (written["RunId"], written["ProcessId"], written["Rank"]) == (
+        RUN_ID, PROCESS_ID, 3
+    )
     assert written["instances"]["H"]["Occurrences"] == 3
     assert written["instances"]["H"]["LaunchIndex"] == 5
+    assert written["instances"]["H"]["OccurrenceId"] == 9
+    assert written["instances"]["H"]["DeviceId"] == 1
+    assert written["instances"]["H"]["StreamHandle"] == "0x123"
     assert written["instances"]["H"]["DynamicHash"] == "D"
 
 

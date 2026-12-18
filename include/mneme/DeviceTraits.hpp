@@ -244,6 +244,12 @@ template <> struct DeviceTraits<DeviceVendors::HIP> {
 
   static hipError_t getDevice(int &DeviceId) { return hipGetDevice(&DeviceId); }
 
+  static hipError_t getLaunchDevice(DeviceStream_t Stream, int &DeviceId) {
+    if (!Stream || Stream == hipStreamLegacy || Stream == hipStreamPerThread)
+      return getDevice(DeviceId);
+    return hipStreamGetDevice(Stream, &DeviceId);
+  }
+
   static hipError_t launchKernelFunction(hipFunction_t KernelFunc, dim3 GridDim,
                                          dim3 BlockDim, void **KernelArgs,
                                          uint64_t ShmemSize,
@@ -687,6 +693,10 @@ template <> struct DeviceTraits<DeviceVendors::CUDA> {
 
   static cudaError_t getDevice(int &DeviceId) {
     return cudaGetDevice(&DeviceId);
+  }
+
+  static cudaError_t getLaunchDevice(DeviceStream_t, int &DeviceId) {
+    return getDevice(DeviceId);
   }
 
   static DeviceDriverError_t launchKernelFunction(DeviceFunction_t KernelFunc,

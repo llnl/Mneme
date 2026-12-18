@@ -47,7 +47,7 @@ int countJsonFiles(const std::filesystem::path &Dir) {
   if (!std::filesystem::exists(Dir))
     return 0;
   int N = 0;
-  for (const auto &Entry : std::filesystem::directory_iterator(Dir))
+  for (const auto &Entry : std::filesystem::recursive_directory_iterator(Dir))
     if (Entry.path().extension() == ".json")
       ++N;
   return N;

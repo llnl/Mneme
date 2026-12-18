@@ -4,7 +4,7 @@
 // RUN: %FILECHECK %s --check-prefix=CHECK < "%t.$$.out"
 // RUN: %FILECHECK %s --check-prefix=CHECK-WARN < "%t.$$.out"
 // RUN: %RR "%t.$$.mneme" | %FILECHECK %s --check-prefix=CHECK-RR --implicit-check-not=Source
-// RUN: ls "%t.$$.mneme" | %FILECHECK %s --check-prefix=CHECK-LS --implicit-check-not=RecordedSource_
+// RUN: ls "%t.$$.mneme"/run-*/proc-*/ | %FILECHECK %s --check-prefix=CHECK-LS --implicit-check-not=RecordedSource_
 // RUN: rm -rf "%t.$$.nocopy.mneme" && mkdir -p "%t.$$.nocopy.mneme"
 // RUN: LD_PRELOAD=MNEME_PRELOAD_LIB MNEME_DATA_DIR="%t.$$.nocopy.mneme" %build/test_source_file_no_debug%ext > "%t.$$.nocopy.out" 2>&1
 // RUN: %FILECHECK %s --check-prefix=CHECK-NOWARN < "%t.$$.nocopy.out"

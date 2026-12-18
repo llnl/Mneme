@@ -12,9 +12,11 @@
 // RUN: MNEME_RR_KERNELS="count_kernel" LD_PRELOAD=MNEME_PRELOAD_LIB MNEME_DATA_DIR="%t.$$.mneme" %build/test_launch_counts%ext other | %FILECHECK %s --check-prefixes=CHECK,CHECK-OTHER
 // RUN: %RR "%t.$$.mneme" | %FILECHECK %s --check-prefix=CHECK-REGEX
 // RUN: rm -rf "%t.$$.mneme"
+// RUN: %PYTHON %S/check_launch_occurrences.py %build/test_launch_counts%ext MNEME_PRELOAD_LIB %t.occurrences
 // clang-format on
 
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 
 #include "mneme/DeviceTraits.hpp"
@@ -67,7 +69,23 @@ static bool launch(dim3 GridDim, dim3 BlockDim) {
   return true;
 }
 
+static int launchInterleaved() {
+  MnemeDeviceRT::DeviceStream_t Stream;
+  if (MnemeDeviceRT::DeviceErrorCheck(MnemeDeviceRT::DeviceStreamCreate(&Stream)))
+    return 1;
+  count_kernel<<<1, 32>>>();
+  other_kernel<<<1, 32, 0, Stream>>>();
+  count_kernel<<<1, 32>>>();
+  if (MnemeDeviceRT::DeviceErrorCheck(MnemeDeviceRT::DeviceSynchronize()) ||
+      MnemeDeviceRT::DeviceErrorCheck(MnemeDeviceRT::deviceStreamDestroy(Stream)))
+    return 1;
+  return 0;
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && std::strcmp(argv[1], "interleaved") == 0)
+    return launchInterleaved();
+
   dim3 SmallGrid(1, 1, 1), SmallBlock(32, 1, 1);
   dim3 LargeGrid(2, 1, 1), LargeBlock(64, 1, 1);
   for (int I = 0; I < 2; I++)

@@ -24,6 +24,7 @@ Notes
 
 import hashlib
 import json
+import re
 from ctypes import POINTER, byref, c_size_t, c_bool, c_char_p, c_int, c_void_p
 from dataclasses import dataclass
 from enum import Enum
@@ -389,6 +390,7 @@ class RecordedExecution:
     a kernel that was observed during application execution:
 
       - Kernel identity (static hash, name, demangled name)
+      - Run and process IDs and the distributed rank, when detected
       - Argument names and specialization availability
       - LLVM IR module file paths required for linking
       - A mapping of **record ID → KernelInstance**, representing each recorded
@@ -440,6 +442,8 @@ class RecordedExecution:
             it as opaque and group recordings by ``dynamic_hash``
           - Index of the recorded launch among the kernel's launches, or
             ``None`` in older records
+          - Occurrence ID among launches observed on the device in this process,
+            with the device ordinal and raw stream handle
           - Available specialization indices (derived from specialization flags)
           - Snapshot file paths for prologue and epilogue
 
@@ -471,6 +475,10 @@ class RecordedExecution:
             time_ns: Optional[LaunchTimes] = None,
             recorded_launch_time_ns: Optional[int] = None,
             record_id: Optional[str] = None,
+            *,
+            occurrence_id: int,
+            device_id: Optional[int],
+            stream_handle: str,
         ):
             self.static_hash = static_hash
             self.dynamic_hash = dynamic_hash
@@ -487,6 +495,9 @@ class RecordedExecution:
                     self.available_specializations.append(i)
             self.occ = occ
             self.launch_index = launch_index
+            self.occurrence_id = occurrence_id
+            self.device_id = device_id
+            self.stream_handle = stream_handle
             self.timed_launches = timed_launches
             self.time_ns = time_ns
             self.recorded_launch_time_ns = recorded_launch_time_ns
@@ -532,6 +543,9 @@ class RecordedExecution:
             res["GridDims"] = self.grid_dim.to_dict()
             res["Occurrences"] = self.occ
             res["DynamicHash"] = self.dynamic_hash
+            res["OccurrenceId"] = self.occurrence_id
+            res["DeviceId"] = self.device_id
+            res["StreamHandle"] = self.stream_handle
             if self.launch_index is not None:
                 res["LaunchIndex"] = self.launch_index
             if self.timed_launches is not None:
@@ -563,8 +577,15 @@ class RecordedExecution:
         total_launches: Optional[int] = None,
         total_time_ns: Optional[int] = None,
         timing_source: Optional[str] = None,
+        *,
+        run_id: str,
+        process_id: str,
+        rank: Optional[int],
     ):
         self.static_hash = static_hash
+        self.run_id = run_id
+        self.process_id = process_id
+        self.rank = rank
         self.kernel_name = kernel_name
         self.demangled_name = demangled_name
         self.llvm_files = llvm_files
@@ -695,6 +716,9 @@ class RecordedExecution:
         res["Modules"] = [_make_path_relative(m, base_dir) for m in self.llvm_files]
         res["Specializations"] = self.specializations
         res["StaticHash"] = self.static_hash
+        res["RunId"] = self.run_id
+        res["ProcessId"] = self.process_id
+        res["Rank"] = self.rank
         if self.source_file is not None:
             res["SourceFile"] = self.source_file
         if self.source_copy is not None:
@@ -765,6 +789,11 @@ class RecordedExecution:
         with open(fn, "r") as fd:
             record_db = json.load(fd)
 
+        for field in ("RunId", "ProcessId"):
+            value = record_db[field]
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+                raise ValueError(f"{field} must contain 32 lowercase hex digits")
+
         # Paths in the JSON may be either absolute (legacy) or relative to the
         # JSON file's parent directory. Resolve to absolute so all in-memory
         # consumers see a stable, cwd-independent path.
@@ -801,6 +830,9 @@ class RecordedExecution:
                 ),
                 recorded_launch_time_ns=inst.get("RecordedLaunchTimeNs"),
                 record_id=dhash,
+                occurrence_id=inst["OccurrenceId"],
+                device_id=inst["DeviceId"],
+                stream_handle=inst["StreamHandle"],
             )
 
         resolved_modules = [_resolve(m) for m in record_db["Modules"]]
@@ -829,4 +861,7 @@ class RecordedExecution:
             total_launches=record_db.get("TotalLaunches"),
             total_time_ns=record_db.get("TotalTimeNs"),
             timing_source=record_db.get("TimingSource"),
+            run_id=record_db["RunId"],
+            process_id=record_db["ProcessId"],
+            rank=record_db["Rank"],
         )

@@ -85,7 +85,7 @@ def test_replay_mismatch_exit_code(build_annotation_test_program, tmp_path, caps
     rc = mneme_main(["record", "--record-db-dir", str(out_dir), "--", str(binary), "1024"])
     assert rc == 0, "vecAddAnnotations failed under mneme record"
 
-    (record_db,) = out_dir.glob("*.json")
+    (record_db,) = out_dir.glob("run-*/proc-*/*.json")
     record_id = next(iter(json.loads(record_db.read_text())["instances"]))
 
     # The kernel has no grid-stride loop, so one block leaves most of out unwritten.
@@ -108,7 +108,7 @@ def test_replay_small_allocations(build_small_allocs_program, tmp_path, capsys):
     rc = mneme_main(["record", "--record-db-dir", str(out_dir), "--", str(binary)])
     assert rc == 0, "smallAllocs failed under mneme record"
 
-    records = list(out_dir.glob("*.json"))
+    records = list(out_dir.glob("run-*/proc-*/*.json"))
     assert len(records) == 1, "Expected one record JSON"
 
     capsys.readouterr()
@@ -164,7 +164,7 @@ def test_replay_chunked_allocations(
     else:
         assert len(CHUNK_LOG.findall(log)) == 1, "Chunks were remapped"
 
-    records = list(out_dir.glob("*.json"))
+    records = list(out_dir.glob("run-*/proc-*/*.json"))
     assert len(records) == 1, "Expected one record JSON"
 
     capsys.readouterr()
@@ -184,7 +184,7 @@ def test_replay_device_globals(build_device_globals_program, passes, tmp_path):
         ]
     ) == 0
 
-    databases = list(directory.glob("*.json"))
+    databases = list(directory.glob("run-*/proc-*/*.json"))
     assert len(databases) == 1
 
     # Replay aborts the process when it cannot load a recorded global, so run

@@ -64,8 +64,9 @@ int main() {
     auto Conf = Config::createFromEnvironment();
     expect(Conf.RecordingFilterMode == FilterMode::Default,
            "Recording filter mode should default to default");
-    expect(Conf.getDataDirectory() == std::filesystem::current_path(),
-           "MNEME_DATA_DIR should default to current path");
+    expect(Conf.getDataDirectory() ==
+               std::filesystem::current_path() / "record-db",
+           "MNEME_DATA_DIR should default to ./record-db");
     expect(Conf.MnemeLogLevel == LogLevel::Critical,
            "MNEME_LOG_LEVEL should default to critical");
     expect(!Conf.getLogDirectory(), "MNEME_LOG_DIR should default to unset");

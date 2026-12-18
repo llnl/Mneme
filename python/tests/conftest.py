@@ -339,7 +339,7 @@ def recorded_execution(request, build_test_program, tmp_path):
 
     result = mneme_main(args)
     assert result == 0, "mneme record returned non-zero exit code"
-    records = list(out_dir.glob("*.json"))
+    records = list(out_dir.glob("run-*/proc-*/*.json"))
 
     # -------------------------------------
     # Verify that the JSON file exists

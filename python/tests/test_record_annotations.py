@@ -129,7 +129,7 @@ def test_record_annotations_complex_cases(build_annotation_test_program, tmp_pat
     )
     assert rc == 0, "mneme record returned non-zero exit code"
 
-    json_records = list(out_dir.glob("*.json"))
+    json_records = list(out_dir.glob("run-*/proc-*/*.json"))
     assert len(json_records) == 1, "Expected one record JSON"
 
     rr = json.loads(json_records[0].read_text())

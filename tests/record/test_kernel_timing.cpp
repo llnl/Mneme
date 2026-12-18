@@ -17,7 +17,7 @@
 // RUN: %CHECK_TIMING "%t.$$.mneme" | %FILECHECK %s --check-prefix=CHECK-INVARIANTS
 // RUN: rm -rf "%t.$$.mneme" && mkdir -p "%t.$$.mneme"
 // RUN: env -u MNEME_KERNEL_TIMING LD_PRELOAD=MNEME_PRELOAD_LIB MNEME_DATA_DIR="%t.$$.mneme" %build/test_kernel_timing%ext | %FILECHECK %s --check-prefixes=CHECK
-// RUN: cat "%t.$$.mneme"/*.json | %FILECHECK %s --check-prefix=CHECK-UNTIMED
+// RUN: cat "%t.$$.mneme"/run-*/proc-*/*.json | %FILECHECK %s --check-prefix=CHECK-UNTIMED
 // RUN: rm -rf "%t.$$.mneme"
 // clang-format on
 

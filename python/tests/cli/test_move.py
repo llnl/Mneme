@@ -15,11 +15,12 @@ def test_move(recorded_execution, tmp_path, monkeypatch):
 
     result = mneme_main(["move", str(src), str(dst)])
     assert result == 0
-    dest_files = set([p.name for p in dst.iterdir()])
+    dest_process_dir = dst / src_dir.parent.name / src_dir.name
+    dest_files = set(p.name for p in dest_process_dir.iterdir())
     diff = dest_files - src_files
     assert not diff, f"The sets should be empty {diff}"
 
-    dest_json = next(dst.glob("*.json"))
+    dest_json = next(dest_process_dir.glob("*.json"))
     written = json.loads(dest_json.read_text())
     for m in written["Modules"]:
         assert "/" not in m, f"Module path should be a basename: {m}"

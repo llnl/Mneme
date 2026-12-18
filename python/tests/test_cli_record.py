@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 
 import mneme.commands as record_mod
@@ -38,14 +39,15 @@ def record_parser(monkeypatch):
 # -------------------------------------------------------------
 
 
-def test_record_happy_path(tmp_path, record_parser, monkeypatch):
+@pytest.mark.parametrize("root_arg", [[], ["-rdb", "records"]])
+def test_record_happy_path(tmp_path, record_parser, monkeypatch, root_arg):
     """
     Test the happy path: record with valid args, capturing env and cmd
     without running HIP code.
     """
 
-    record_dir = tmp_path / "records"
-    record_dir.mkdir()
+    monkeypatch.chdir(tmp_path)
+    record_dir = tmp_path / (root_arg[-1] if root_arg else "record-db")
 
     fake_binary = "/usr/bin/true"
     fake_lib = "/tmp/libmneme_record.so"
@@ -66,15 +68,7 @@ def test_record_happy_path(tmp_path, record_parser, monkeypatch):
 
     monkeypatch.setattr(record_mod.subprocess, "run", fake_run)
 
-    args = record_parser.parse_args(
-        [
-            "--record-db-dir",
-            str(record_dir),
-            "--",
-            fake_binary,
-            "42",
-        ]
-    )
+    args = record_parser.parse_args([*root_arg, "--", fake_binary, "42"])
 
     Record.run(args, verbosity="DEBUG")
 
@@ -87,6 +81,8 @@ def test_record_happy_path(tmp_path, record_parser, monkeypatch):
     assert "MNEME_MAX_RECORDINGS" not in env
     assert "MNEME_SKIP_RECORDINGS" not in env
     assert env["MNEME_DATA_DIR"] == str(record_dir)
+    assert record_dir.is_dir()
+    assert re.fullmatch(r"[0-9a-f]{32}", env["MNEME_RUN_ID"])
     assert env["MNEME_EPILOGUE_TYPE"] == "diff"
     assert env["MNEME_LOG_LEVEL"] == "DEBUG"
 
@@ -472,7 +468,7 @@ def test_filter_json_transport(record_parser, tmp_path, monkeypatch, explicit, o
         observed.append(path)
         assert path.is_absolute()
         assert path.parent.parent == records
-        assert not list(records.glob("*.json"))
+        assert not list(records.glob("run-*/proc-*/*.json"))
         assert json.loads(path.read_text()) == document
         assert env["MNEME_FILTER_MODE"] == "config"
         assert env["MNEME_RECORD_RANKS"] == "1"

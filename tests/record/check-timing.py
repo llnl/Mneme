@@ -7,7 +7,7 @@ import sys
 # a directory, which FileCheck cannot compare numerically.
 errors = []
 data_dir = sys.argv[1] if len(sys.argv) > 1 else "."
-for fn in sorted(glob.glob(os.path.join(data_dir, "*.json"))):
+for fn in sorted(glob.glob(os.path.join(data_dir, "run-*", "proc-*", "*.json"))):
     with open(fn, "r") as fd:
         rr_data = json.load(fd)
     name = rr_data["DemangledName"]

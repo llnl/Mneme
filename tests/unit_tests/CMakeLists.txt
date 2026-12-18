@@ -58,6 +58,11 @@ add_test(NAME RecordingPolicy::Runtime COMMAND RecordingPolicy)
 
 # Exercise the shared scope runtime without preloading the recorder or using a GPU.
 find_package(Threads REQUIRED)
+add_executable(LaunchOccurrence LaunchOccurrence.cpp)
+target_include_directories(LaunchOccurrence PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(LaunchOccurrence PRIVATE Threads::Threads)
+add_test(NAME LaunchOccurrence::Runtime COMMAND LaunchOccurrence)
+
 add_executable(RecordScope RecordScope.cpp)
 target_link_libraries(RecordScope PRIVATE mnemert Threads::Threads)
 add_test(NAME RecordScope::Runtime COMMAND RecordScope)
