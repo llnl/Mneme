@@ -85,7 +85,7 @@ def test_replay_mismatch_exit_code(build_annotation_test_program, tmp_path, caps
     rc = mneme_main(["record", "--record-db-dir", str(out_dir), "--", str(binary), "1024"])
     assert rc == 0, "vecAddAnnotations failed under mneme record"
 
-    (record_db,) = out_dir.glob("*.json")
+    (record_db,) = out_dir.glob("run-*/proc-*/*.json")
     record_id = next(iter(json.loads(record_db.read_text())["instances"]))
 
     # The kernel has no grid-stride loop, so one block leaves most of out unwritten.
