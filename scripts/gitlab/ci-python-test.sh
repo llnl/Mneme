@@ -91,10 +91,9 @@ log "Installing pytest"
 python -m pip install pytest pytest-cov
 
 log "Start running mneme tests"
-pytest -v -s ${mneme_src}/python/tests/ || exit $? 
-log "Done with testing"
 pushd ${mneme_src}
-pytest --cov-report=xml:coverage-${CI_JOB_ID}.xml --cov-config=.coveragerc python/tests/
+pytest -v -s --cov-report=xml:coverage-${CI_JOB_ID}.xml --cov-config=.coveragerc python/tests/
+log "Done with testing"
 
 # we only need to upload reports once and we only need to test editable installs once.
 if [[ "${MNEME_CI_PYTHON_VERSION}" == "3.12" && "${MNEME_CI_ROCM_VERSION}" == "7.2.0" ]]; then

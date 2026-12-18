@@ -1,0 +1,63 @@
+###############################################################################
+# Copyright (c) 2022-23, Lawrence Livermore National Security, LLC and RADIUSS
+# project contributors. See the COPYRIGHT file for details.
+#
+# SPDX-License-Identifier: (MIT)
+###############################################################################
+
+.spack-rules:
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        paths: &spack_paths
+          - ".gitlab-ci.yml"
+          - ".gitlab/**/*"
+          - "CMakeLists.txt"
+          - "cmake/**/*"
+          - "packaging/spack/**/*"
+          - "tests/**/*"
+    - if: '$CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH'
+      changes:
+        compare_to: &compare_to_ref "refs/heads/develop"
+        paths: *spack_paths
+
+.core-build-rules:
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        paths: &core_build_paths
+          - ".gitlab-ci.yml"
+          - ".gitlab/**/*"
+          - "CMakeLists.txt"
+          - "cmake/**/*"
+          - "include/**/*"
+          - "scripts/gitlab/**/*"
+          - "src/**/*"
+          - "tests/**/*"
+    - if: '$CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH'
+      changes:
+        compare_to: *compare_to_ref
+        paths: *core_build_paths
+
+.python-rules:
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        paths: &python_paths
+          - ".gitlab-ci.yml"
+          - ".gitlab/**/*"
+          - ".coveragerc"
+          - "CMakeLists.txt"
+          - "cmake/**/*"
+          - "include/**/*"
+          - "pyproject.toml"
+          - "python/**/*"
+          - "pytest.ini"
+          - "scripts/gitlab/**/*"
+          - "setup.cfg"
+          - "setup.py"
+          - "src/**/*"
+    - if: '$CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH'
+      changes:
+        compare_to: *compare_to_ref
+        paths: *python_paths
