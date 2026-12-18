@@ -303,7 +303,31 @@ class VerificationResult(StageResult):
 
 @register_stage_result
 @dataclass
-class TimingResult(StageResult):
+class LaunchResult(StageResult):
+    """Build measurements and resource usage of an untimed kernel launch."""
+
+    kind: ClassVar[str] = "launch"
+
+    build: BuildStats = field(default_factory=BuildStats)
+    const_mem_usage: int = 0
+    local_mem_usage: int = 0
+    reg_usage: int = 0
+
+    @classmethod
+    def from_kernel(cls, kernel, build: BuildStats, **measurements):
+        """Collect resource usage from a loaded kernel with this build."""
+        return cls(
+            build=build,
+            const_mem_usage=kernel.const_mem,
+            local_mem_usage=kernel.local_mem,
+            reg_usage=kernel.reg_usage,
+            **measurements,
+        )
+
+
+@register_stage_result
+@dataclass
+class TimingResult(LaunchResult):
     """
     Result of a timing stage.
 
@@ -324,11 +348,7 @@ class TimingResult(StageResult):
 
     kind: ClassVar[str] = "timing"
 
-    build: BuildStats = field(default_factory=BuildStats)
     exec_time: List[int] = field(default_factory=list)
-    const_mem_usage: int = 0
-    local_mem_usage: int = 0
-    reg_usage: int = 0
 
 
 class StageStatus(str, Enum):
