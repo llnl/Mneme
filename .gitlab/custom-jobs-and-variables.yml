@@ -8,6 +8,10 @@
 # Hubcast names each child pipeline's GitHub check after the pipeline name.
 workflow:
   name: "${CI_MACHINE}-${PIPELINE_KIND}"
+  # A new push cancels this pipeline's interruptible jobs, including a
+  # pending or running allocate_resources, instead of letting it run on.
+  auto_cancel:
+    on_new_commit: interruptible
 
 # We define the following GitLab pipeline variables:
 variables:
@@ -21,6 +25,9 @@ variables:
   FLUX_JOB_NAME: ${CI_PROJECT_NAME}_ci_${CI_JOB_ID}
 # Bank charged when the pipeline user belongs to it; see .select-bank.
   PREFERRED_BANK: "asccasc"
+# A Flux shared allocation ends itself after this many seconds without
+# pending or running jobs; see allocate_resources.
+  ALLOC_IDLE_SECONDS: "300"
 
 # Ruby
 # Arguments for top level allocation
@@ -107,10 +114,73 @@ variables:
         echo "### ${USER} is not in bank ${PREFERRED_BANK}; using the default bank"
       fi
 
-# Extends the RADIUSS allocate_resources job, which has no before_script.
+# Runs on the allocated node as the Flux allocation's initial program, so the
+# allocation ends once no job has been pending or running inside it for
+# $1 seconds. This releases the node when release_resources never runs, for
+# example after work jobs are canceled or allocate_resources is retried.
+.alloc-watchdog:
+  script:
+    - |
+      ALLOC_WATCHDOG='
+        idle=0
+        while [ "${idle}" -lt "$1" ]; do
+          sleep 30
+          if active="$(flux jobs -A -n -f active -o "{id}")"; then
+            if [ -n "${active}" ]; then idle=0; else idle=$((idle + 30)); fi
+          else
+            echo "### Watchdog cannot list jobs; keeping the allocation" >&2
+            idle=0
+          fi
+        done
+        echo "### No jobs for $1 seconds; ending the allocation"
+      '
+
+# Overrides the RADIUSS allocate_resources job. The allocation request is
+# interruptible so that a new push cancels it, and after_script withdraws the
+# request when the job is canceled or times out.
 allocate_resources:
+  interruptible: true
+  # The script stops five minutes before the job times out, which leaves
+  # after_script the time to withdraw a request that is still pending.
+  timeout: 2h
+  variables:
+    RUNNER_SCRIPT_TIMEOUT: 115m
   before_script:
     - !reference [.select-bank, before_script]
+  script:
+    - !reference [.alloc-watchdog, script]
+    - |
+      set -x
+      case "${CI_MACHINE}" in
+        matrix)
+          salloc ${MATRIX_SHARED_ALLOC} --no-shell --job-name=${ALLOC_NAME}
+          ;;
+        *)
+          SHARED_ALLOC_VAR="${CI_MACHINE^^}_SHARED_ALLOC"
+          flux --parent alloc ${!SHARED_ALLOC_VAR} --job-name=${ALLOC_NAME} --bg \
+            bash -c "${ALLOC_WATCHDOG}" alloc-watchdog "${ALLOC_IDLE_SECONDS}"
+          ;;
+      esac
+  after_script:
+    - |
+      if [ "${CI_JOB_STATUS}" != "success" ]; then
+        case "${CI_MACHINE}" in
+          matrix)
+            ALLOC_ID="$(squeue --noheader --name="${ALLOC_NAME}" --format="%A")"
+            CANCEL="scancel"
+            ;;
+          *)
+            ALLOC_ID="$(flux jobs --name="${ALLOC_NAME}" -n -o "{id}")"
+            CANCEL="flux cancel"
+            ;;
+        esac
+        if [ -n "${ALLOC_ID}" ]; then
+          echo "### Cancel shared allocation ${ALLOC_NAME} (${ALLOC_ID})"
+          ${CANCEL} ${ALLOC_ID}
+        else
+          echo "### No shared allocation found for ${ALLOC_NAME}"
+        fi
+      fi
 
 # Remove only this job's clone; CI_BUILDS_DIR is shared with concurrent jobs.
 .remove-builds-dir:
