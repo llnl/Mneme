@@ -3,6 +3,7 @@ import json
 from dataclasses import fields
 from typing import Any, Dict
 
+from mneme.state_loader import add_buffer_size_arg
 from mneme.pass_plugins import add_pass_plugin_args
 from mneme.tuning.session import TuneOptions, TuningSession, merge_config_and_args
 
@@ -93,7 +94,7 @@ def add_tune_args(parser: argparse.ArgumentParser) -> None:
         "--short-circuit",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Controls individual Mneme replays. Don't run any timing runs for a candidate if verification fails. Default: disabled.",
+        help="Controls individual Mneme replays. Cancel the timing stage of a candidate whose verification fails. Default: disabled.",
     )
     replay.add_argument(
         "--workers",
@@ -251,6 +252,7 @@ def add_tune_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Codegen method metadata to attach to the built-in search space.",
     )
+    add_buffer_size_arg(compiler)
     add_pass_plugin_args(compiler)
 
     config_space = parser.add_argument_group("configuration-space controls")

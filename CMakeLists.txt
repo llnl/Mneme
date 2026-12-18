@@ -184,6 +184,7 @@ install(TARGETS ${_mneme_targets}
   ARCHIVE DESTINATION "${_mneme_libdir}")
 install(FILES "${PROJECT_SOURCE_DIR}/include/mneme/MnemeAnnotation.hpp"
   "${PROJECT_SOURCE_DIR}/include/mneme/MnemeRecordScope.hpp"
+  "${PROJECT_SOURCE_DIR}/include/mneme/MnemeRuntime.hpp"
   DESTINATION "${_mneme_incdir}/mneme")
 install(EXPORT mnemeTargets
   FILE mnemeTargets.cmake

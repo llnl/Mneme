@@ -24,6 +24,9 @@ from pathlib import Path
 #       uint64 Offset; uint64 Extent;
 #       Metadata: uint8 builtin; double threshold; uint8 threshold_kind;
 #                 uint8 norm; uint64 tag_len; char[tag_len] tag
+#     Version 2 adds uint64 NumViews, then for each view:
+#       uint64 NameLen; char[NameLen] Name; uint64 Offset; uint8 DType;
+#       uint64 Rank; uint64 Shape[Rank]
 #   uint64  NumArgs
 #   for each arg: uint64 ArgSize; char[ArgSize] data
 # ---------------------------------------------------------------------------
@@ -40,10 +43,11 @@ def _payload_offset(data):
 
 
 def _parse_prologue_metadata(filename):
-    """Return a list of annotation dicts for every blob in a prologue file."""
+    """Return verification annotations and named views from a prologue."""
     with open(filename, "rb") as f:
         data = f.read()
     off = _payload_offset(data)
+    version = struct.unpack_from("<I", data, 12)[0] if off else 0
 
     def u64():
         nonlocal off
@@ -77,6 +81,7 @@ def _parse_prologue_metadata(filename):
 
     # blobs
     results = []
+    views = []
     for _ in range(u64()):
         u64()                   # actual_size
         size = u64()
@@ -99,7 +104,16 @@ def _parse_prologue_metadata(filename):
                      builtin=builtin, threshold=threshold,
                      threshold_kind=threshold_kind, norm=norm, tag=tag)
             )
-    return results
+        if version == 2:
+            for _ in range(u64()):
+                length = u64()
+                name = data[off:off + length].decode("utf-8")
+                skip(length)
+                offset = u64()
+                dtype = u8()
+                shape = [u64() for _ in range(u64())]
+                views.append((name, offset, dtype, shape))
+    return results, views
 
 data_dir = sys.argv[1] if len(sys.argv) > 1 else "."
 for fn in sorted(glob.glob(os.path.join(data_dir, "run-*", "proc-*", "*.json"))):
@@ -193,7 +207,7 @@ for fn in sorted(glob.glob(os.path.join(data_dir, "run-*", "proc-*", "*.json")))
 
         # Parse the prologue binary to report any non-default blob metadata.
         try:
-            mds = _parse_prologue_metadata(prologue_path)
+            mds, views = _parse_prologue_metadata(prologue_path)
             for md in mds:
                 if (md["threshold"] != 0.0 or md["builtin"] != 0
                         or md["norm"] != 0 or md["threshold_kind"] != 0
@@ -212,6 +226,8 @@ for fn in sorted(glob.glob(os.path.join(data_dir, "run-*", "proc-*", "*.json")))
                         f"extent={md['extent']}",
                         " ".join(parts),
                     )
+            for name, offset, dtype, shape in views:
+                print(f"NamedView: {name} offset={offset} builtin={dtype} shape={shape}")
         except Exception as e:
             print(f"Warning: could not parse prologue metadata: {e}",
                   file=sys.stderr)

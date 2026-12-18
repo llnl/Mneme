@@ -2,6 +2,8 @@ import json
 
 import pytest
 
+pytest.importorskip("optuna", reason="tune tests need optuna")
+
 import mneme.tuning.builtin_spaces as mod
 from mneme.tuning import normalize_launch_candidates
 from mneme.mneme_types import ExperimentConfiguration, dim3

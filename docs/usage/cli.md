@@ -276,7 +276,14 @@ mneme replay \
 
 ### Exit status
 
-0 on successful replay non-zero if replay or compilation fails
+| Code  | Meaning                                                                       |
+| ----- | ----------------------------------------------------------------------------- |
+| 0     | The replay ran and matched the recording (`"verified": true`)                 |
+| 3     | The replay ran but did not match the recording (`"verified": false`)          |
+| other | The replay could not run, for example because of invalid arguments or a crash |
+
+With exit status 3, Mneme still prints the replay result
+and writes a one-line message to standard error.
 
 ## mneme config
 

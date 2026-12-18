@@ -16,7 +16,7 @@ You need:
 
 - A valid Mneme recording database file (`<static-hash>.json`)
 - A recorded kernel **instance id** (the *dynamic hash*, or `<dynamic-hash>-<n>` for a repeated recording of it) present in the database under `instances`
-- A working Mneme installation (see **[Usage → Install](install.md)**)
+- A working Mneme installation (see **[Usage → Install](install.md)**) with the `tune` extra (`pip install -e ".[tune]"`)
 
 ---
 
@@ -63,9 +63,11 @@ import sys
 import time
 
 from mneme.async_executor import AsyncReplayExecutor
+from mneme.replay_stages import default_stage_chain
 from mneme.mneme_types import ExperimentConfiguration
 from mneme.recorded_execution import RecordedExecution
 from mneme.tuning.sample_strategy import ExhaustiveSamplingStrategy
+from mneme.tuning.session import classify_result
 from mneme.tuning.search_space import (
     CategoricalParam,
     IntRangeParam,
@@ -174,12 +176,13 @@ def tune(executor: AsyncReplayExecutor, record_db: str, record_id: str) -> int:
     print(json.dumps(baseline_config.to_dict(), indent=2))
 
     baseline_result = executor.evaluate(baseline_config)
-    if not baseline_result.verified:
-        print("Baseline replay did not verify; aborting tuning.")
+    if classify_result(baseline_result) != "verified":
+        print("Baseline replay failed verification or produced no timing samples.")
         return 1
 
-    baseline_time = statistics.mean(baseline_result.exec_time)
-    print(f"Baseline mean exec_time = {baseline_time} (samples = {baseline_result.exec_time})")
+    baseline = baseline_result.stages["timing"].result
+    baseline_time = statistics.mean(baseline.exec_time)
+    print(f"Baseline mean exec_time = {baseline_time} (samples = {baseline.exec_time})")
 
     sampler = ExhaustiveSamplingStrategy(space)
 
@@ -191,10 +194,11 @@ def tune(executor: AsyncReplayExecutor, record_db: str, record_id: str) -> int:
             continue
 
         val = executor.evaluate(config)
-        if val.verified:
-            avg_time = statistics.mean(val.exec_time)
+        if classify_result(val) == "verified":
+            timing = val.stages["timing"].result
+            avg_time = statistics.mean(timing.exec_time)
             speedup = baseline_time / avg_time
-            results.append((config, val))
+            results.append((config, timing))
             print(
                 f"[{i}] passes={config.passes} blockDim.x={config.block.x} "
                 f"mean={avg_time} speedup={speedup}"
@@ -202,7 +206,7 @@ def tune(executor: AsyncReplayExecutor, record_db: str, record_id: str) -> int:
         else:
             print(
                 f"[{i}] passes={config.passes} blockDim.x={config.block.x} "
-                f"FAILED error={val.error}"
+                f"FAILED error={val.failure_message}"
             )
 
     end = time.time()
@@ -229,7 +233,7 @@ def main(argv: list[str]) -> int:
     executor = AsyncReplayExecutor(
         record_db=args.record_db,
         record_id=args.record_id,
-        iterations=5,
+        stage_chain=default_stage_chain(iterations=7),
         results_db_dir="./results",
         num_workers=1,
     )
@@ -454,6 +458,7 @@ and launch bounds use `fixed`, `on`, `off`, or `on-off` modes.
 Use `--seed` for reproducible random or TPE sampling, and `--timeout` to stop
 submitting new trials after a fixed number of seconds. Each candidate is replayed
 with `--warmup` warmup iterations and `--iterations` measured iterations.
+Only measured iterations appear in `exec_time` and contribute to the metric.
 `--workers` controls concurrent replay workers.
 
 The ranking metric is selected with `--metric` (`mean`, `median`, `min`, or

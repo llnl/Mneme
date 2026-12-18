@@ -8,8 +8,17 @@ from types import SimpleNamespace
 
 import pytest
 
+pytest.importorskip("optuna", reason="tune tests need optuna")
+
 from mneme.futures import EvalFuture
-from mneme.mneme_types import ExperimentConfiguration, ExperimentResult, dim3
+from mneme.mneme_types import (
+    ExperimentConfiguration,
+    ExperimentResult,
+    StageOutcome,
+    TimingResult,
+    VerificationResult,
+    dim3,
+)
 from mneme.recorded_execution import KernelSource
 from mneme.tuning import session as tune_session
 from mneme.tuning.search_space import (
@@ -97,18 +106,19 @@ class DoneFuture:
         return self._result
 
 
+def make_result(samples, *, verified=True, noop_verifies=False):
+    return ExperimentResult(stages={
+        "verification": StageOutcome.completed(
+            VerificationResult(verified=verified, noop_verifies=noop_verifies)
+        ),
+        "timing": StageOutcome.completed(TimingResult(exec_time=samples)),
+    })
+
+
 class RecordingExecutor:
     def __init__(self, baseline_result=None, submitted_result=None):
-        self.baseline_result = baseline_result or ExperimentResult(
-            verified=True,
-            executed=True,
-            exec_time=[10, 12, 14],
-        )
-        self.submitted_result = submitted_result or ExperimentResult(
-            verified=True,
-            executed=True,
-            exec_time=[8, 8, 8],
-        )
+        self.baseline_result = baseline_result or make_result([10, 12, 14])
+        self.submitted_result = submitted_result or make_result([8, 8, 8])
         self.evaluated = []
         self.submitted = []
         self.events = []
@@ -148,28 +158,48 @@ class GridSpace:
         return make_config()
 
 
-def test_metric_value_uses_requested_statistic_and_trailing_iterations():
-    result = ExperimentResult(exec_time=[100, 40, 20, 60])
+def test_metric_value_uses_all_measured_samples():
+    result = make_result([100, 40, 20, 60])
 
-    assert metric_value(result, "mean", iterations=3) == 40
-    assert metric_value(result, "median", iterations=3) == 40
-    assert metric_value(result, "min", iterations=3) == 20
-    assert metric_value(result, "max", iterations=3) == 60
-    assert metric_value(ExperimentResult(exec_time=[]), "mean", iterations=3) is None
+    assert metric_value(result, "mean") == 55
+    assert metric_value(result, "median") == 50
+    assert metric_value(result, "min") == 20
+    assert metric_value(result, "max") == 100
+    assert metric_value(make_result([]), "mean") is None
 
     with pytest.raises(ValueError, match="Unknown metric"):
-        metric_value(result, "p95", iterations=3)
+        metric_value(result, "p95")
 
 
 @pytest.mark.parametrize(
     ("result", "status"),
     [
-        (ExperimentResult(verified=True), "verified"),
+        (make_result([10]), "verified"),
+        (make_result([]), "runtime_error"),
+        (
+            ExperimentResult(stages={
+                "verification": StageOutcome.completed(VerificationResult(verified=True)),
+            }),
+            "runtime_error",
+        ),
+        (
+            ExperimentResult(stages={
+                "verification": StageOutcome.completed(VerificationResult(verified=True)),
+                "timing": StageOutcome.failed("timing", "LLVM codegen failed"),
+            }),
+            "compile_error",
+        ),
+        (
+            ExperimentResult(stages={
+                "verification": StageOutcome.completed(VerificationResult(verified=False)),
+                "timing": StageOutcome.cancelled("timing"),
+            }),
+            "failed_verification",
+        ),
         (ExperimentResult(error="invalid launch dimensions"), "invalid_launch"),
         (ExperimentResult(error="invalid configuration: max_threads"), "invalid_config"),
-        (ExperimentResult(failed=True, error="LLVM compile failed"), "compile_error"),
-        (ExperimentResult(failed=True, error="device assert"), "runtime_error"),
-        (ExperimentResult(executed=True), "failed_verification"),
+        (ExperimentResult(error="LLVM compile failed"), "compile_error"),
+        (ExperimentResult(error="device assert"), "runtime_error"),
         (ExperimentResult(error="worker crashed"), "runtime_error"),
         (ExperimentResult(), "failed_verification"),
     ],
@@ -422,7 +452,7 @@ def test_load_resume_best_counts_trials_and_picks_lowest_verified_metric(tmp_pat
             "params": {"codegen_opt": 1},
             "status": "verified",
             "config": slow_config.to_dict(),
-            "result": dict(ExperimentResult(verified=True, exec_time=[90]).to_dict(), metric=90),
+            "result": dict(make_result([90]).to_dict(), metric=90),
             "speedup": 1.1,
         }
     )
@@ -432,7 +462,7 @@ def test_load_resume_best_counts_trials_and_picks_lowest_verified_metric(tmp_pat
             "params": {"codegen_opt": 2},
             "status": "verified",
             "config": fast_config.to_dict(),
-            "result": dict(ExperimentResult(verified=True, exec_time=[50]).to_dict(), metric=50),
+            "result": dict(make_result([50]).to_dict(), metric=50),
             "speedup": 2.0,
         }
     )
@@ -442,13 +472,13 @@ def test_load_resume_best_counts_trials_and_picks_lowest_verified_metric(tmp_pat
             "params": {},
             "status": "compile_error",
             "config": make_config().to_dict(),
-            "result": ExperimentResult(failed=True, error="compile").to_dict(),
+            "result": ExperimentResult(error="compile").to_dict(),
         }
     )
 
     best, counts, completed = session._load_resume_best(
         make_config(),
-        ExperimentResult(verified=True, exec_time=[100]),
+        make_result([100]),
         100.0,
     )
 
@@ -459,13 +489,64 @@ def test_load_resume_best_counts_trials_and_picks_lowest_verified_metric(tmp_pat
     assert completed == 3
 
 
+@pytest.mark.parametrize("layout", ["flat", "chain"])
+def test_resume_legacy_baseline_and_trial(tmp_path, layout):
+    session = TuningSession(make_options(tmp_path, resume=True))
+    config = make_config()
+
+    def saved_result(time):
+        if layout == "flat":
+            return {
+                "verified": True,
+                "executed": True,
+                "failed": False,
+                "error": "",
+                "exec_time": [time],
+                "metric": time,
+                "gpu_id": 2,
+            }
+        return dict(
+            make_result([time]).to_dict(),
+            chain={"short_circuit": True},
+            gpu_id=2,
+            metric=time,
+        )
+
+    baseline = {"config": config.to_dict(), "result": saved_result(100)}
+    trial = {
+        "trial": 0,
+        "status": "verified",
+        "config": make_config(codegen_opt=2).to_dict(),
+        "result": saved_result(50),
+    }
+    session.store.write_baseline(baseline)
+    session.store.append_trial(trial)
+    executor = RecordingExecutor()
+
+    result, metric = session._evaluate_baseline(executor, config)
+    best, counts, completed = session._load_resume_best(config, result, metric)
+
+    assert not executor.evaluated
+    assert metric == 100
+    assert completed == 1 and counts == {"verified": 1}
+    assert best.trial == 0 and best.speedup == 2
+    assert best.result.gpu_id == 2
+    assert best.result.stages["timing"].result.exec_time == [50]
+    current = best.result.to_dict()
+    assert "chain" not in current and "exec_time" not in current
+    if layout == "chain":
+        assert current["chain_config"] == {"short_circuit": True}
+    assert session.store.load_baseline() == baseline
+    assert list(session.store.load_trials()) == [trial]
+
+
 def test_evaluate_baseline_uses_resumed_metric_without_executor_call(tmp_path):
     session = TuningSession(make_options(tmp_path, resume=True, metric="min", iterations=2))
     session.store.write_baseline(
         {
             "config": make_config().to_dict(),
             "result": dict(
-                ExperimentResult(verified=True, executed=True, exec_time=[5, 3, 4]).to_dict(),
+                make_result([5, 3, 4]).to_dict(),
                 metric=2.5,
             ),
         }
@@ -474,7 +555,7 @@ def test_evaluate_baseline_uses_resumed_metric_without_executor_call(tmp_path):
 
     result, metric = session._evaluate_baseline(executor, make_config())
 
-    assert result.verified is True
+    assert result.stages["verification"].result.verified is True
     assert metric == 2.5
     assert executor.evaluated == []
 
@@ -482,20 +563,17 @@ def test_evaluate_baseline_uses_resumed_metric_without_executor_call(tmp_path):
 def test_evaluate_baseline_writes_fresh_result_and_rejects_failure(tmp_path):
     session = TuningSession(make_options(tmp_path))
     executor = RecordingExecutor(
-        baseline_result=ExperimentResult(
-            verified=False,
-            executed=True,
-            exec_time=[10, 10],
-            error="mismatch",
-        )
+        baseline_result=make_result([10, 10], verified=False)
     )
 
     with pytest.raises(BaselineVerificationError):
         session._evaluate_baseline(executor, make_config())
 
     baseline = json.loads((tmp_path / "baseline.json").read_text())
-    assert baseline["result"]["verified"] is False
-    assert baseline["result"]["metric"] == 10
+    assert tune_session.stored_result_and_metric(baseline["result"]) == (
+        executor.baseline_result,
+        10,
+    )
 
 
 def test_write_final_outputs_skips_proteus_when_disabled(tmp_path, monkeypatch):
@@ -511,7 +589,7 @@ def test_write_final_outputs_skips_proteus_when_disabled(tmp_path, monkeypatch):
         trial=3,
         params={"x": 1},
         config=make_config(),
-        result=ExperimentResult(verified=True, executed=True, exec_time=[25]),
+        result=make_result([25]),
         status="verified",
         metric=25.0,
         speedup=4.0,
@@ -613,12 +691,7 @@ def test_run_reports_search_space_configuration_error(monkeypatch, tmp_path, cap
 
 def test_run_reports_baseline_failure(monkeypatch, tmp_path, capsys):
     executor = RecordingExecutor(
-        baseline_result=ExperimentResult(
-            verified=False,
-            executed=True,
-            exec_time=[10],
-            error="mismatch",
-        )
+        baseline_result=make_result([10], verified=False)
     )
     monkeypatch.setattr(
         tune_session.RecordedExecution,
@@ -684,7 +757,7 @@ def test_run_reuses_borrowed_executor_and_sets_ir_before_baseline(monkeypatch, t
 
 def test_baseline_failure_does_not_shutdown_borrowed_executor(monkeypatch, tmp_path):
     executor = RecordingExecutor(
-        baseline_result=ExperimentResult(verified=False, executed=True, exec_time=[10]),
+        baseline_result=make_result([10], verified=False),
     )
     monkeypatch.setattr(
         tune_session.RecordedExecution,
@@ -711,12 +784,7 @@ def test_run_baseline_only_writes_baseline_as_best(
     monkeypatch, tmp_path, capsys, noop_verifies
 ):
     executor = RecordingExecutor(
-        baseline_result=ExperimentResult(
-            verified=True,
-            noop_verifies=noop_verifies,
-            executed=True,
-            exec_time=[100],
-        )
+        baseline_result=make_result([100], noop_verifies=noop_verifies)
     )
     source = KernelSource("/src/k.cu", 11, 14, "")
     monkeypatch.setattr(
@@ -800,11 +868,11 @@ def test_augmented_session_runs_initial_layouts_then_full_budget_and_exports_win
             self.submitted.append(config)
             # Every measured configuration has a distinct timing; the export must
             # retain the exact layout and compiler flags from the winning sample.
-            result = ExperimentResult(verified=True, executed=True, exec_time=[100 - len(self.submitted)])
+            result = make_result([100 - len(self.submitted)])
             measured.append((config.to_dict(), result.to_dict()))
             return DoneFuture(result)
 
-    executor = Executor(baseline_result=ExperimentResult(verified=True, exec_time=[1000]))
+    executor = Executor(baseline_result=make_result([1000]))
     monkeypatch.setattr(tune_session, "export_proteus_tuned_kernel",
                         lambda filename, recorded, kernel, config, **kwargs: exported.append(config.to_dict()))
     options = make_options(
@@ -857,8 +925,8 @@ def test_invalid_launch_bans_only_full_layout(monkeypatch, tmp_path, sampler):
         def submit(self, config):
             self.submitted.append(config)
             if config.grid.x == 8:
-                return DoneFuture(ExperimentResult(failed=True, error="invalid launch"))
-            return DoneFuture(ExperimentResult(verified=True, exec_time=[5]))
+                return DoneFuture(ExperimentResult(error="invalid launch"))
+            return DoneFuture(make_result([5]))
 
     executor = Executor()
     session = TuningSession(make_options(
@@ -876,9 +944,9 @@ def test_invalid_launch_bans_only_full_layout(monkeypatch, tmp_path, sampler):
 @pytest.mark.parametrize("successful", [True, False])
 def test_baseline_failure_continuation_and_complete_failure(monkeypatch, tmp_path, sampler, successful):
     monkeypatch.setattr(TuningSession, "_load_record", lambda self: (FakeRecorded(), FakeKernel()))
-    failed = ExperimentResult(executed=True, exec_time=[1], error="mismatch")
+    failed = make_result([1], verified=False)
     executor = RecordingExecutor(baseline_result=failed, submitted_result=(
-        ExperimentResult(verified=True, executed=True, exec_time=[20]) if successful else failed
+        make_result([20]) if successful else failed
     ))
     session = TuningSession(make_options(
         tmp_path, sampler=sampler, trials=3, require_verified_baseline=False, proteus_enabled=False,
@@ -887,9 +955,8 @@ def test_baseline_failure_continuation_and_complete_failure(monkeypatch, tmp_pat
     assert session.run() == (0 if successful else EXIT_BASELINE_FAILED)
     assert len(executor.submitted) == 4
     baseline = json.loads((tmp_path / "baseline.json").read_text())
-    assert baseline["result"]["verified"] is False
+    assert tune_session.stored_result_and_metric(baseline["result"]) == (failed, 1)
     assert baseline["config"]["block"]["x"] == 128
-    assert baseline["result"]["metric"] == 1
     records = [json.loads(line) for line in (tmp_path / "trials.jsonl").read_text().splitlines()]
     assert all(r["baseline_metric"] is None and r["speedup"] is None for r in records)
     if successful:
@@ -906,7 +973,7 @@ def test_tuning_refills_a_worker_slot_after_an_out_of_order_completion(monkeypat
     monkeypatch.setattr(TuningSession, "_load_record", lambda self: (FakeRecorded(), FakeKernel()))
     monkeypatch.setattr(tune_session, "time", SimpleNamespace(monotonic=lambda: 0.0))
     futures = []
-    result = ExperimentResult(verified=True, executed=True, exec_time=[5])
+    result = make_result([5])
 
     class Executor(RecordingExecutor):
         def submit(self, config):
@@ -963,8 +1030,8 @@ def test_timeout_drains_initial_evaluation_and_keeps_best_verified(monkeypatch, 
 
     monkeypatch.setattr(tune_session, "Event", CompletionEvent)
     executor = Executor(
-        baseline_result=ExperimentResult(executed=True),
-        submitted_result=ExperimentResult(verified=verified, executed=True, exec_time=[5]),
+        baseline_result=ExperimentResult(),
+        submitted_result=make_result([5], verified=verified),
     )
     options = make_options(
         tmp_path, sampler="random", trials=30, timeout=1, require_verified_baseline=False,
@@ -981,7 +1048,7 @@ def test_timeout_drains_initial_evaluation_and_keeps_best_verified(monkeypatch, 
 
 def test_failed_resumed_baseline_obeys_policy(tmp_path):
     session = TuningSession(make_options(tmp_path, resume=True))
-    session.store.write_baseline({"result": ExperimentResult(failed=True, error="compile error").to_dict()})
+    session.store.write_baseline({"result": ExperimentResult(error="compile error").to_dict()})
     executor = RecordingExecutor()
     with pytest.raises(BaselineVerificationError):
         session._evaluate_baseline(executor, make_config())
@@ -1016,7 +1083,7 @@ def test_configuration_and_execution_exceptions_reject_samples_and_continue(monk
                 raise RuntimeError("compile failed")
             if len(self.submitted) == 2:
                 return DoneFuture(RuntimeError("device error"))
-            return DoneFuture(ExperimentResult(verified=True, exec_time=[5]))
+            return DoneFuture(make_result([5]))
 
     executor = Executor()
     assert TuningSession(make_options(

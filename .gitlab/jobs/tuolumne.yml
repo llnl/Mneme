@@ -5,60 +5,56 @@
 # SPDX-License-Identifier: (MIT)
 ###############################################################################
 
-# We require project to define their job command using a variable (JOB_CMD).
-# In customization/gitlab-ci.yml, we encourage to define this variable as
-# non-expandable, so that project can use nested variables to configure the job
-# command. The caveat is that the reproducer here cannot capture the
-# definition of these variables in a generic fashion. By overriding the
-# following section, projects can specify the variables to define in the
-# reproducer to exactly reproduce the CI build.
 .tuolumne_reproducer_vars:
   script:
     - echo -e "Running on tuolumne\n"
 
-# With GitLab CI, included files cannot be empty.
-# TODO: remove when you have at least on job defined.
 variables:
   INCLUDED_FILE_CANNOT_BE_EMPTY: "True"
 
-###############
-# Explanations:
-###############
-# RADIUSS Shared CI provides a pipeline for each machine, where a template job
-# is provided. Each of your jobs must extend this template to be added to the
-# list of jobs running on the associated machine.
-#
-# The job template then expects you to define the "JOB_CMD" variable with the
-# one line command used to trigger the build and test of your project.
-#
-# We suggest that you set your command in such a way that you can then
-# customize it per job with variables. E.g.:
-# "./path/to/my_ci_script ${A_VARIABLE}"
-
-## Adding jobs defined by the project.
-## Note: placing the extends section first allows you to override part of the
-## shared implementation if needed (and if you know what you are doing).
-#<job-name (typically build target description)>:
-#  extends: .job_on_<machine>
-#  variables:
-#    <A_VARIABLE>: "<with job specific value>"
+include:
+  - local: '.gitlab/path-rules.yml'
 
 .base-job:
   extends: .job_on_tuolumne
   interruptible: true
   before_script:
     - !reference [.select-bank, before_script]
-    - echo "=== Start CI Build and Test==="
+
+build-and-test-tuolumne:
+  extends: [.base-job, .core-build-rules]
+  variables:
+    JOB_CMD: "scripts/gitlab/ci-build-test.sh"
   after_script:
     - !reference [.clean-flux-allocation, after_script]
     - !reference [.remove-builds-dir, after_script]
-    - echo "=== End CI Build and Test==="
-
-.build-variants:
   parallel:
     matrix:
       - MNEME_CI_ENABLE_LOGGER: ["on", "off"]
         MNEME_CI_ROCM_VERSION: ["6.4.3", "7.1.1", "7.2.0"]
 
-build-and-test-tuolumne:
-  extends: [.base-job, .build-variants]
+tuolumne-test-python-cov:
+  extends: [.base-job, .python-rules]
+  variables:
+    JOB_CMD: "scripts/gitlab/ci-python-test.sh"
+  after_script:
+    - !reference [.clean-flux-allocation, after_script]
+  parallel:
+    matrix:
+      - MNEME_CI_ROCM_VERSION: ["7.2.0"]
+        MNEME_CI_PYTHON_VERSION: ["3.11", "3.12", "3.13", "3.14"]
+      - MNEME_CI_ROCM_VERSION: ["6.4.3", "7.1.1"]
+        MNEME_CI_PYTHON_VERSION: ["3.14"]
+
+test-spack-tuolumne:
+  extends: [.base-job, .spack-rules]
+  stage: jobs-stage-2
+  variables:
+    JOB_CMD: "tests/spack/hip/ci-test-spack.sh"
+    MNEME_CI_AMDGPU_TARGET: "gfx942"
+  after_script:
+    - !reference [.clean-flux-allocation, after_script]
+    - !reference [.remove-builds-dir, after_script]
+  parallel:
+    matrix:
+      - MNEME_CI_ROCM_VERSION: ["6.4.3", "7.1.1", "7.2.0"]

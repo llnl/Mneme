@@ -19,6 +19,7 @@ It delegates all heavy lifting to lower-level Mneme components such as
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -33,14 +34,16 @@ import yaml
 
 from mneme.llvm import utils
 from mneme.mneme_logging import logger
-from mneme.mneme_types import ExperimentConfiguration, ExperimentResult, dim3
+from mneme.mneme_types import ExperimentConfiguration, dim3
+from mneme.state_loader import add_buffer_size_arg
 from mneme.pass_plugins import add_pass_plugin_args
-from mneme.profile import init_profiler
 from mneme.proteus import jit
 from mneme.recorded_execution import RecordedExecution
 from mneme.replay_executor import BaseExecutor, noop_verifies_warning
-from mneme.tuning.cli import add_tune_args, run_tune
+from mneme.replay_stages import default_stage_chain
 from mneme.utils import MnemeEncoder
+
+VERIFICATION_FAILED_EXIT_CODE = 3
 
 
 def _copy_or_move(sources, dest, move=False):
@@ -551,14 +554,33 @@ class Tune:
     Tune a recorded kernel using Mneme's in-process replay executor.
     """
 
+    # tuning dependencies are optional so the modules are imported lazily
+
     @staticmethod
     def set_cli_args(parser):
+        if importlib.util.find_spec("optuna") is None:
+            parser.set_defaults(func=Tune.missing_optuna, parser=parser)
+            return
+
+        from mneme.tuning.cli import add_tune_args
+
         add_tune_args(parser)
         parser.set_defaults(func=Tune.run, parser=parser)
 
     @staticmethod
     def run(args, verbosity):
+        from mneme.tuning.cli import run_tune
+
         return run_tune(args, verbosity)
+
+    @staticmethod
+    def missing_optuna(args, verbosity):
+        print(
+            "mneme tune requires optuna, please install mneme with the tune extra "
+            "or install optuna, e.g. pip install mneme[tune]",
+            file=sys.stderr,
+        )
+        return 1
 
 
 class Replay(BaseExecutor):
@@ -757,18 +779,16 @@ class Replay(BaseExecutor):
             "-sc",
             required=False,
             action=argparse.BooleanOptionalAction,
-            help="Skip timing runs if verification fails",
+            help="Cancel the timing stage if verification fails",
             default=False,
         )
 
+        add_buffer_size_arg(parser)
         add_pass_plugin_args(parser)
 
         parser.set_defaults(func=Replay.run)
 
     def __init__(self, *args, **kwargs):
-        # NOTE: We need to instantiate the profiler here so
-        # that upcoming calls are going to be robust
-        init_profiler()
         self.grid_dim_x = kwargs.pop("grid_dim_x", None)
         self.grid_dim_y = kwargs.pop("grid_dim_y", None)
         self.grid_dim_z = kwargs.pop("grid_dim_z", None)
@@ -788,6 +808,11 @@ class Replay(BaseExecutor):
 
         self.output_ll = kwargs.pop("output_ll", None)
         self.ir = kwargs.pop("ir", None)
+        kwargs["stage_chain"] = default_stage_chain(
+            iterations=kwargs.pop("iterations", 3),
+            warmup=kwargs.pop("warmup", 2),
+            short_circuit=kwargs.pop("short_circuit", False),
+        )
 
         super().__init__(*args, **kwargs)
         self._db = None
@@ -892,14 +917,6 @@ class Replay(BaseExecutor):
             )
         return ir
 
-    def execute(self, config, ir_module, clone=False, orig=""):
-        result = ExperimentResult()
-        generated_ir = super()._execute(result, config, ir_module)
-        if self.output_ll is not None:
-            with open(self.output_ll, "w") as fd:
-                fd.write(str(generated_ir))
-        return result
-
     @staticmethod
     def run(args, verbosity):
         kwargs = vars(args)
@@ -925,14 +942,35 @@ class Replay(BaseExecutor):
             if executor.noop_verifies:
                 print(noop_verifies_warning(executor.record_id), file=sys.stderr)
             exp = executor.get_mneme_config(executor.passes)
-            res = executor.execute(
-                exp,
-                root_ir.clone(),
-                True,
-            )
+            outcome = executor.execute(exp, root_ir.clone())
+            if executor.output_ll is not None:
+                if outcome.last_artifact is None:
+                    print(
+                        f"mneme: error: no stage built the kernel; "
+                        f"{executor.output_ll} was not written",
+                        file=sys.stderr,
+                    )
+                else:
+                    with open(executor.output_ll, "w") as fd:
+                        fd.write(str(outcome.last_artifact.ir_module))
+            res = outcome.result
             out = {"Replay-config": exp.to_dict(), "Result": res.to_dict()}
             print(
                 json.dumps(out, cls=MnemeEncoder, indent=2),
             )
 
+        if res.failed:
+            return 1
+        verification = res.stages.get("verification")
+        if (
+            verification is None
+            or verification.result is None
+            or not verification.result.verified
+        ):
+            print(
+                f"mneme: replay of record {executor.record_id} did not match "
+                "the recording (verified: false)",
+                file=sys.stderr,
+            )
+            return VERIFICATION_FAILED_EXIT_CODE
         return 0

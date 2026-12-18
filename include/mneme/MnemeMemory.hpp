@@ -9,6 +9,9 @@
 #include <llvm/Support/raw_ostream.h>
 #include <map>
 #include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
 #include <sys/types.h>
 #include <utility>
 #include <vector>
@@ -37,6 +40,33 @@ inline bool operator==(const ByteSpan &LHS, const ByteSpan &RHS) {
 inline bool operator!=(const ByteSpan &LHS, const ByteSpan &RHS) {
   return !(LHS == RHS);
 }
+
+struct NamedView {
+  std::string Name;
+  uint64_t Offset;
+  BuiltinDType DType;
+  std::vector<uint64_t> Shape;
+
+  std::optional<uint64_t> endOffset(uint64_t Size) const {
+    uint64_t Bytes = builtinByteWidth(DType);
+    if (Name.empty() || Shape.empty() || !Bytes || Offset > Size ||
+        Offset % Bytes)
+      return std::nullopt;
+    for (auto Dim : Shape) {
+      if (!Dim || Dim > (Size - Offset) / Bytes)
+        return std::nullopt;
+      Bytes *= Dim;
+    }
+    return Offset + Bytes;
+  }
+};
+
+inline bool operator==(const NamedView &LHS, const NamedView &RHS) {
+  return LHS.Name == RHS.Name && LHS.Offset == RHS.Offset &&
+         LHS.DType == RHS.DType && LHS.Shape == RHS.Shape;
+}
+
+enum class NamedViewStatus { Ok, Invalid, DuplicateName, Overlap };
 
 // Metadata attached to a byte range inside one owning blob.
 struct MemoryAnnotation {
@@ -160,32 +190,10 @@ template <DeviceVendors VendorTypes> class MnemeBuffer {
 
   void free() { release(std::exchange(Ptr, nullptr), Location); }
 
-  // Copies the bytes into new memory at Dest and frees the old memory.
-  void moveTo(MemoryLocation Dest) {
-    if (Location == Dest)
-      return;
-    void *NewPtr = allocate(Size, Dest);
-    if (Size) {
-      auto Kind = Dest == MemoryLocation::Device
-                      ? MnemeDeviceRT::MemcpyHostToDeviceKind()
-                      : MnemeDeviceRT::MemcpyDeviceToHostKind();
-      auto EC = MnemeDeviceRT::DeviceErrorCheck(
-          MnemeDeviceRT::DeviceCopy(NewPtr, Ptr, Size, Kind));
-      if (EC) {
-        release(NewPtr, Dest);
-        LOG_FATAL("Could not copy {} bytes to the {}: {}", Size,
-                  Dest == MemoryLocation::Device ? "device" : "host",
-                  EC.value());
-      }
-    }
-    free();
-    Ptr = NewPtr;
-    Location = Dest;
-  }
-
 public:
-  explicit MnemeBuffer(uint64_t Size = 0)
-      : Ptr(new uint8_t[Size]), Size(Size) {}
+  explicit MnemeBuffer(uint64_t Size = 0,
+                       MemoryLocation Where = MemoryLocation::Host)
+      : Ptr(allocate(Size, Where)), Size(Size), Location(Where) {}
   MnemeBuffer(std::unique_ptr<uint8_t[]> HostData, uint64_t Size)
       : Ptr(HostData.release()), Size(Size) {}
   ~MnemeBuffer() { free(); }
@@ -209,8 +217,7 @@ public:
 
   uint8_t *hostData() const {
     if (Location != MemoryLocation::Host)
-      LOG_FATAL("Reading the host data of a buffer that was moved to the "
-                "device");
+      LOG_FATAL("Reading the host data of a buffer that is on the device");
     return static_cast<uint8_t *>(Ptr);
   }
 
@@ -219,9 +226,6 @@ public:
       LOG_FATAL("Reading the device data of a buffer that is on the host");
     return Ptr;
   }
-
-  void moveToDevice() { moveTo(MemoryLocation::Device); }
-  void moveToHost() { moveTo(MemoryLocation::Host); }
 };
 
 template <DeviceVendors VendorTypes> class MnemeMemoryBlob {
@@ -250,6 +254,7 @@ protected:
   // Sorted subregions that cover the blob. A later annotation overrides the
   // bytes it covers, so it can split an earlier subregion in two.
   std::vector<MemoryAnnotation> Annotations;
+  std::vector<NamedView> NamedViews;
   uint64_t ActualSize;
   void *BlobAddr;
   uint64_t Size;
@@ -351,6 +356,69 @@ public:
     return AnnotationStatus::Ok;
   }
 
+  const std::vector<NamedView> &getNamedViews() const { return NamedViews; }
+
+  NamedViewStatus addNamedView(NamedView View) {
+    auto End = View.endOffset(Size);
+    if (!End)
+      return NamedViewStatus::Invalid;
+    for (const auto &Old : NamedViews) {
+      if (Old.Name == View.Name)
+        return Old == View ? NamedViewStatus::Ok
+                           : NamedViewStatus::DuplicateName;
+      if (Old.Offset < *End && View.Offset < *Old.endOffset(Size))
+        return NamedViewStatus::Overlap;
+    }
+    NamedViews.push_back(std::move(View));
+    return NamedViewStatus::Ok;
+  }
+
+  AnnotationStatus setNamedAnnotation(const std::string &Name, Metadata Md) {
+    if (Md.tag && *Md.tag != Name)
+      throw std::invalid_argument("Cannot rename '" + Name +
+                                  "' through an annotation");
+    for (const auto &View : NamedViews) {
+      if (View.Name != Name)
+        continue;
+      Md.tag.reset();
+      Md.builtin = View.DType;
+      auto Bytes = *View.endOffset(Size) - View.Offset;
+      return setAnnotation({View.Offset, Bytes}, std::move(Md));
+    }
+    throw std::logic_error("Missing named view for '" + Name + "'");
+  }
+
+  std::string verificationName(const MemoryAnnotation &Region) const {
+    for (const auto &View : NamedViews) {
+      if (View.Offset <= Region.Range.Offset &&
+          Region.Range.endOffset() <= *View.endOffset(Size))
+        return View.Name;
+    }
+    // Older snapshots stored labels directly on verification regions.
+    return Region.MD.tag.value_or("no_tag");
+  }
+
+  void removeNamedView(const std::string &Name) {
+    for (auto It = NamedViews.begin(); It != NamedViews.end(); ++It) {
+      if (It->Name == Name) {
+        NamedViews.erase(It);
+        return;
+      }
+    }
+  }
+
+  bool replaceNamedViews(std::vector<NamedView> Views) {
+    std::vector<NamedView> Old;
+    Old.swap(NamedViews);
+    for (auto &View : Views) {
+      if (addNamedView(std::move(View)) != NamedViewStatus::Ok) {
+        Old.swap(NamedViews);
+        return false;
+      }
+    }
+    return true;
+  }
+
   void resetAnnotations() { Annotations = {{{0, Size}, Metadata{}}}; }
 
   bool replaceAnnotations(std::vector<MemoryAnnotation> Subregions) {
@@ -389,9 +457,10 @@ public:
   }
 
   MnemeMemoryBlob(uint64_t ActualSize = 0, void *BlobAddr = nullptr,
-                  uint64_t Size = 0)
-      : ActualSize(ActualSize), BlobAddr(BlobAddr), Size(Size), Data(Size),
-        IsMapped(false) {
+                  uint64_t Size = 0,
+                  MemoryLocation Where = MemoryLocation::Host)
+      : ActualSize(ActualSize), BlobAddr(BlobAddr), Size(Size),
+        Data(Size, Where), IsMapped(false) {
     resetAnnotations();
   }
 
@@ -448,12 +517,6 @@ public:
   void setHostData(std::unique_ptr<uint8_t[]> HostData) {
     Data = MnemeBuffer<VendorTypes>(std::move(HostData), Size);
   }
-
-  // Moves the blob's recorded bytes from host to device memory.
-  void moveDataToDevice() { Data.moveToDevice(); }
-
-  // Moves the blob's recorded bytes from device to host memory.
-  void moveDataToHost() { Data.moveToHost(); }
 
   ~MnemeMemoryBlob() {
     if (BlobAddr != 0 && IsMapped) {
@@ -524,6 +587,7 @@ public:
       MappedSize = other.MappedSize;
       MapAddr = other.MapAddr;
       Handle = other.Handle;
+      NamedViews = std::move(other.NamedViews);
       Annotations = std::move(other.Annotations);
       other.BlobAddr = 0;
       other.MappedSize = 0;
@@ -532,7 +596,8 @@ public:
   }
 
   MnemeMemoryBlob(MnemeMemoryBlob &&other) noexcept
-      : Annotations(std::move(other.Annotations)), ActualSize(other.ActualSize),
+      : Annotations(std::move(other.Annotations)),
+        NamedViews(std::move(other.NamedViews)), ActualSize(other.ActualSize),
         BlobAddr(other.BlobAddr), Size(other.Size), Data(std::move(other.Data)),
         IsMapped(other.IsMapped), MappedSize(other.MappedSize),
         MapAddr(other.MapAddr), Handle(other.Handle) {
@@ -590,10 +655,14 @@ private:
                 Actual, Range.Offset, Range.endOffset(),
                 static_cast<unsigned>(Md.builtin), Md.threshold,
                 static_cast<unsigned>(Md.threshold_kind),
-                static_cast<unsigned>(Md.norm), Md.tag.value_or("no_tag"));
+                static_cast<unsigned>(Md.norm), verificationName(Subregion));
       if (!compareRange(ActualBytes + Range.Offset,
-                        ExpectedBytes + Range.Offset, Range.Extent, Md))
+                        ExpectedBytes + Range.Offset, Range.Extent, Md)) {
+        LOG_WARN("Verification failed for blob {} bytes [{}, {}) tag={}",
+                 Actual, Range.Offset, Range.endOffset(),
+                 verificationName(Subregion));
         return false;
+      }
     }
     return true;
   }

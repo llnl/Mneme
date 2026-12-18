@@ -5,6 +5,12 @@
 #include <cstddef>
 
 extern "C" {
+void mneme_unname_view(const std::string &Name) __attribute__((weak));
+void mneme_name_view(const void *Ptr, mneme::Span<const std::uint64_t> Shape,
+                     mneme::BuiltinDType DType, std::string Name)
+    __attribute__((weak));
+void mneme_set_metadata_for_name(const std::string &Name, mneme::Metadata Md)
+    __attribute__((weak));
 bool mneme_set_metadata_for_ptr(const void *ptr, mneme::Metadata md)
     __attribute__((weak));
 bool mneme_set_metadata_for_region(const void *ptr, std::size_t bytes,

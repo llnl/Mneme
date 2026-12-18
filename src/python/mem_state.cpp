@@ -1,6 +1,7 @@
 #include "llvm/core.h"
 #include <memory>
 #include <mneme/MnemePython.hpp>
+#include <mneme/MnemeSnapshotLoader.hpp>
 #include <mneme/MnemeUtils.hpp>
 #include <string>
 #include <utility>
@@ -25,16 +26,30 @@ prologueAndEpilogue(MnemeDeviceMemStateRef v1, MnemeDeviceMemStateRef v2) {
 }
 
 extern "C" {
-API_EXPORT(MnemeDeviceMemStateRef)
-MnemePy_initializeMemState(const char *KernelName, const char *fn,
-                           const char *BasePrologueFn, bool isPrologue) {
-  std::string BaseSnapshotName =
-      BasePrologueFn == nullptr ? "" : std::string(BasePrologueFn);
-  std::unique_ptr<DeviceMemState> state =
-      isPrologue
-          ? makeReplayPrologueState<Vendor>(KernelName, fn)
-          : makeReplayEpilogueState<Vendor>(KernelName, fn, BaseSnapshotName);
-  return wrap(state.release());
+API_EXPORT(size_t) MnemePy_minSnapshotBufferSize() {
+  return StagedUploader<Vendor>::MinBufferSize;
+}
+
+API_EXPORT(size_t) MnemePy_defaultSnapshotBufferSize() {
+  return StagedUploader<Vendor>::DefaultBufferSize;
+}
+
+// A standalone epilogue can use ProFile as a diff base without mapping its VAs.
+API_EXPORT(void)
+MnemePy_openMemStates(const char *Name, const char *ProFile,
+                      const char *EpiFile, size_t BufferSize,
+                      MnemeDeviceMemStateRef *ProOut,
+                      MnemeDeviceMemStateRef *EpiOut) {
+  StagedUploader<Vendor> Uploader(BufferSize);
+  auto Pro = ProOut ? loadPrologue(Uploader, Name, ProFile) : nullptr;
+  auto Epi = EpiOut ? loadEpilogue(Uploader, Name, EpiFile, ProFile, Pro.get())
+                    : nullptr;
+  finishLoads<Vendor>();
+
+  if (ProOut)
+    *ProOut = wrap(Pro.release());
+  if (EpiOut)
+    *EpiOut = wrap(Epi.release());
 }
 
 API_EXPORT(void) MnemePy_DisposeMemState(MnemeDeviceMemStateRef MemState) {
@@ -42,11 +57,6 @@ API_EXPORT(void) MnemePy_DisposeMemState(MnemeDeviceMemStateRef MemState) {
     return;
   auto state = unwrap(MemState);
   delete state;
-}
-
-API_EXPORT(void) MnemePy_LoadMemState(MnemeDeviceMemStateRef MemState) {
-  auto state = unwrap(MemState);
-  state->load();
 }
 
 API_EXPORT(bool)

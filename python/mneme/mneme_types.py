@@ -1,8 +1,10 @@
+import copy
 import hashlib
 import json
 from ctypes import Structure, c_uint
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
-from typing import Any, Dict, List
+from enum import Enum
+from typing import Any, ClassVar, Dict, List, Mapping, Optional
 
 
 def _to_serializable(obj: Any) -> Any:
@@ -204,93 +206,314 @@ class ExperimentConfiguration:
 
 
 @dataclass
-class ExperimentResult:
+class BuildStats:
     """
-    Result record for a single Mneme record/replay experiment.
-
-    This captures timing information, code size, resource usage, and basic
-    execution outcome. It is designed to be easily serializable so that
-    experiment runs can be logged and analyzed offline.
+    Measurements of one build of the replayed kernel.
 
     Attributes
     ----------
     preprocess_ir_time : float
         Time spent in applying ``proteus`` specific optimizations.
     opt_time : float
-        Time spent purging auto-init and optimizing the tracked build.
+        Time spent removing auto-init, when the build does, and optimizing.
     codegen_time : float
         Time spent in the code generation / compilation phase.
     obj_size : int
-        Size of the generated object or binary artifact.
-    exec_time : list of int
-        Execution time measurements for the replayed kernel, one entry per run.
-    verified: bool
-        Whether the experiment matched the results of the recorded execution.
-    noop_verifies : bool
-        Whether the recorded input alone matches the recorded output, meaning a
-        kernel that does nothing would also verify.
-    executed : bool
-        Whether the experiment was executed at least once (without a crash).
-    failed : bool
-        Whether the experiment ultimately failed (e.g., compilation or runtime
-        error).
-    start_time : str
-        ISO 8601 timestamp for when the experiment started.
-    end_time : str
-        ISO 8601 timestamp for when the experiment finished.
-    gpu_id : int
-        Identifier of the GPU device on which the experiment ran.
-    const_mem_usage : int
-        Amount of constant memory used by the generated kernel.
-    local_mem_usage : int
-        Amount of local memory used by the generated kernel.
-    reg_usage : int
-        Number of registers used per thread by the generated kernel.
-    error : str
-        Error description, usually set by the TunerHandler on crash
+        Size of the generated object.
     """
 
     preprocess_ir_time: float = 0.0
     opt_time: float = 0.0
     codegen_time: float = 0.0
     obj_size: int = 0
-    exec_time: List[int] = field(default_factory=list)
+
+
+_STAGE_RESULT_TYPES: Dict[str, type] = {}
+
+
+@dataclass
+class StageResult:
+    """
+    Measurements owned by a single stage.
+
+    Register each dataclass under its stage kind with :func:`register_stage_result`
+    so a worker's serialized measurements can be restored to their original type.
+    A stage that reports build measurements uses a ``build`` field of type
+    ``BuildStats`` or ``Optional[BuildStats]``.
+    """
+
+    kind: ClassVar[str]
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize the measurements, omitting unrecorded build stats."""
+        data = asdict(self)
+        if data.get("build") is None:
+            data.pop("build", None)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "StageResult":
+        """Build a result from :meth:`to_dict` output; absent fields keep their defaults."""
+        own = dict(data)
+        unknown = sorted(set(own) - {f.name for f in fields(cls)})
+        if unknown:
+            raise TypeError(
+                f"Unknown fields of the {cls.kind!r} stage result: {', '.join(unknown)}"
+            )
+        if own.get("build") is not None:
+            own["build"] = BuildStats(**own["build"])
+        return cls(**own)
+
+
+def register_stage_result(cls):
+    """
+    Register the result dataclass used to deserialize a completed stage.
+
+    Apply above ``@dataclass``. Each stage kind must be unique.
+    """
+    if cls.kind in _STAGE_RESULT_TYPES:
+        raise TypeError(f"Stage result kind {cls.kind!r} is already registered")
+    _STAGE_RESULT_TYPES[cls.kind] = cls
+    return cls
+
+
+@register_stage_result
+@dataclass
+class VerificationResult(StageResult):
+    """
+    Result of a verification stage.
+
+    Attributes
+    ----------
+    verified : bool
+        Whether the replay matched the results of the recorded execution.
+    noop_verifies : bool
+        Whether the recorded input alone matches the recorded output, meaning a
+        kernel that does nothing would also verify.
+    build : BuildStats or None
+        Measurements of the verification build, set only when the stage was
+        constructed with ``VerificationStage(record_build_stats=True)``.
+    """
+
+    kind: ClassVar[str] = "verification"
     verified: bool = False
     noop_verifies: bool = False
-    executed: bool = False
-    failed: bool = False
-    start_time: str = ""
-    end_time: str = ""
-    gpu_id: int = 0
+    build: Optional[BuildStats] = None
+
+
+@register_stage_result
+@dataclass
+class TimingResult(StageResult):
+    """
+    Result of a timing stage.
+
+    Attributes
+    ----------
+    build : BuildStats
+        Measurements of the timing build, always reported.
+    exec_time : list of int
+        Execution time measurements for the replayed kernel, one entry per
+        measured launch, excluding warmup launches.
+    const_mem_usage : int
+        Amount of constant memory used by the generated kernel.
+    local_mem_usage : int
+        Amount of local memory used by the generated kernel.
+    reg_usage : int
+        Number of registers used per thread by the generated kernel.
+    """
+
+    kind: ClassVar[str] = "timing"
+
+    build: BuildStats = field(default_factory=BuildStats)
+    exec_time: List[int] = field(default_factory=list)
     const_mem_usage: int = 0
     local_mem_usage: int = 0
     reg_usage: int = 0
+
+
+class StageStatus(str, Enum):
+    """What happened to a stage of an experiment's chain."""
+
+    COMPLETED = "completed"
+    """The stage ran to the end, whatever its result says."""
+    FAILED = "failed"
+    """The stage raised an exception."""
+    CANCELLED = "cancelled"
+    """An earlier stage blocked or failed, so the stage did not execute."""
+
+
+@dataclass
+class StageOutcome:
+    """
+    The outcome of one stage of an experiment's chain.
+
+    Attributes
+    ----------
+    kind : str
+        Kind of the stage.
+    status : StageStatus
+        Whether the stage completed, failed, or was cancelled.
+    result : StageResult or None
+        The stage's result, set only when it completed.
+    error : str
+        Why the stage failed, set only when it failed.
+    config : dict
+        The settings of the stage, whatever its status.
+    """
+
+    kind: str
+    status: StageStatus
+    result: Optional[StageResult] = None
     error: str = ""
+    config: Dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def completed(
+        cls, result: StageResult, config: Optional[Mapping[str, Any]] = None
+    ) -> "StageOutcome":
+        return cls(
+            result.kind, StageStatus.COMPLETED, result=result, config=dict(config or {})
+        )
+
+    @classmethod
+    def failed(
+        cls, kind: str, error: str, config: Optional[Mapping[str, Any]] = None
+    ) -> "StageOutcome":
+        return cls(kind, StageStatus.FAILED, error=error, config=dict(config or {}))
+
+    @classmethod
+    def cancelled(
+        cls, kind: str, config: Optional[Mapping[str, Any]] = None
+    ) -> "StageOutcome":
+        return cls(kind, StageStatus.CANCELLED, config=dict(config or {}))
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize stage metadata and any completed measurements separately."""
+        entry: Dict[str, Any] = {
+            "status": self.status.value,
+            "config": copy.deepcopy(self.config),
+        }
+        if self.status is StageStatus.COMPLETED:
+            entry["result"] = self.result.to_dict()
+        elif self.status is StageStatus.FAILED:
+            entry["error"] = self.error
+        return entry
+
+    @classmethod
+    def from_dict(cls, kind: str, entry: Mapping[str, Any]) -> "StageOutcome":
+        """Restore a typed result only for stages that completed."""
+        entry = dict(entry)
+        status = StageStatus(entry.pop("status"))
+        config = entry.pop("config", {})
+        if status is StageStatus.COMPLETED:
+            result_type = _STAGE_RESULT_TYPES.get(kind)
+            if result_type is None:
+                raise ValueError(
+                    f"Unknown stage kind {kind!r} in experiment result. Please import "
+                    "the module that defines its result type before loading the result."
+                )
+            result = result_type.from_dict(entry.pop("result"))
+            outcome = cls.completed(result, config)
+        elif status is StageStatus.FAILED:
+            outcome = cls.failed(kind, entry.pop("error"), config)
+        else:
+            outcome = cls.cancelled(kind, config)
+        if entry:
+            raise TypeError(
+                f"Unknown keys in the {status.value} {kind!r} stage entry: "
+                f"{', '.join(sorted(entry))}"
+            )
+        return outcome
+
+
+@dataclass
+class ExperimentResult:
+    """Ordered stage outcomes and metadata for one replay experiment.
+
+    Each completed stage stores its measurements under ``stages[kind].result``.
+    A stage that raised an exception records its own error. The experiment's
+    ``error`` describes failures outside the chain, such as a worker crash.
+    """
+
+    stages: Dict[str, StageOutcome] = field(default_factory=dict)
+    error: Optional[str] = None
+    gpu_id: int = 0
+    chain_config: Optional[Dict[str, Any]] = None
+
+    @property
+    def failed(self) -> bool:
+        """Whether the experiment or any stage raised an error."""
+        return self.error is not None or any(
+            stage.status is StageStatus.FAILED for stage in self.stages.values()
+        )
+
+    @property
+    def failure_message(self) -> str:
+        """Return the experiment error or the first stage error, if any."""
+        if self.error is not None:
+            return self.error
+        for stage in self.stages.values():
+            if stage.status is StageStatus.FAILED:
+                return stage.error
+        return ""
+
+    @classmethod
+    def _from_flat_result(cls, data: Dict[str, Any]) -> "ExperimentResult":
+        """Restore a replay saved before verification and timing became stages."""
+        error = data.get("error") or None
+        if data.get("failed") and not error:
+            error = "Replay failed without an error message"
+        result = cls(gpu_id=data.get("gpu_id", 0), error=error)
+        timed = data.get("executed", False) or bool(data.get("exec_time"))
+
+        # Older errors did not identify the failing stage.
+        if error and not (data.get("verified") or timed):
+            return result
+
+        verification = VerificationResult(
+            verified=data.get("verified", False),
+            noop_verifies=data.get("noop_verifies", False),
+        )
+        result.stages["verification"] = StageOutcome.completed(verification)
+        if timed:
+            timing = TimingResult(
+                build=BuildStats(
+                    preprocess_ir_time=data.get("preprocess_ir_time", 0.0),
+                    opt_time=data.get("opt_time", 0.0),
+                    codegen_time=data.get("codegen_time", 0.0),
+                    obj_size=data.get("obj_size", 0),
+                ),
+                exec_time=data.get("exec_time", []),
+                reg_usage=data.get("reg_usage", 0),
+                const_mem_usage=data.get("const_mem_usage", 0),
+                local_mem_usage=data.get("local_mem_usage", 0),
+            )
+            result.stages["timing"] = StageOutcome.completed(timing)
+        elif not error:
+            result.stages["timing"] = StageOutcome.cancelled("timing")
+        return result
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ExperimentResult":
-        """
-        Construct an experiment result from a plain dictionary.
-
-        Parameters
-        ----------
-        data : dict
-            Dictionary containing result fields.
-
-        Returns
-        -------
-        ExperimentResult
-            A new result instance initialized from ``data``.
-        """
+        """Restore the experiment and its typed stage outcomes from nested data."""
+        data = copy.deepcopy(data)
+        if "stages" not in data and ("executed" in data or "exec_time" in data):
+            return cls._from_flat_result(data)
+        if "chain" in data:
+            data.setdefault("chain_config", data.pop("chain"))
+        data["stages"] = {
+            kind: StageOutcome.from_dict(kind, entry)
+            for kind, entry in data["stages"].items()
+        }
         return cls(**data)
 
     def to_dict(self) -> Dict[str, Any]:
-        """
-        Convert the result record to a plain dictionary.
-
-        Returns
-        -------
-        dict
-            A JSON-/YAML-serializable dictionary representation of the result.
-        """
-        return asdict(self)
+        """Serialize metadata and outcomes in chain order."""
+        data = {
+            "error": self.error,
+            "gpu_id": self.gpu_id,
+            "stages": {kind: stage.to_dict() for kind, stage in self.stages.items()},
+        }
+        if self.chain_config is not None:
+            data["chain_config"] = copy.deepcopy(self.chain_config)
+        return data

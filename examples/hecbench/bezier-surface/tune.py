@@ -20,11 +20,13 @@ import sys
 import time
 
 from mneme.async_executor import AsyncReplayExecutor
+from mneme.replay_stages import default_stage_chain
 from mneme.mneme_types import ExperimentConfiguration
 from mneme.convert import convert_to_json
 from mneme.pipeline import PipelineManager
 from mneme.recorded_execution import RecordedExecution
 from mneme.tuning.sample_strategy import ExhaustiveSamplingStrategy
+from mneme.tuning.session import classify_result
 from mneme.tuning.search_space import (
     CategoricalParam,
     SearchSpace,
@@ -156,12 +158,13 @@ def tune(executor, record_db, record_id, output_json):
     print(json.dumps(baseline_config.to_dict()))
 
     baseline_result = executor.evaluate(baseline_config)
-    if not baseline_result.verified:
-        print("Cannot verify baseline execution exiting")
+    if classify_result(baseline_result) != "verified":
+        print("Baseline replay failed verification or produced no timing samples.")
         return 1
 
-    baseline_time = statistics.mean(baseline_result.exec_time)
-    print(f"Average baseline time {baseline_time}, {baseline_result.exec_time}")
+    baseline = baseline_result.stages["timing"].result
+    baseline_time = statistics.mean(baseline.exec_time)
+    print(f"Average baseline time {baseline_time}, {baseline.exec_time}")
     start = time.time()
     results = []
     total_executed_experiments = 0
@@ -176,60 +179,40 @@ def tune(executor, record_db, record_id, output_json):
 
     for i, (config, future) in enumerate(futures):
         val = future.result()
-        if val.verified:
-            avg_time = statistics.mean(val.exec_time)
+        if classify_result(val) == "verified":
+            timing = val.stages["timing"].result
+            avg_time = statistics.mean(timing.exec_time)
             speedup = baseline_time / avg_time
-            results.append((config, val))
+            results.append((config, timing))
             print(
                 f"\tExperiment {i+1} with options:{config.passes} specialize:{config.specialize} specialize_dims: {config.specialize_dims} launch_bounds: {config.specialize_dims} shows speedup over base line : {speedup} and total time: {avg_time}"
             )
         else:
             print(
-                f"\tExperiment {i+1} with options passes:{config.passes} specialize:{config.specialize} specialize_dims: {config.specialize_dims} launch_bounds: {config.specialize_dims} shows error {val.error}"
+                f"\tExperiment {i+1} with options passes:{config.passes} specialize:{config.specialize} specialize_dims: {config.specialize_dims} launch_bounds: {config.specialize_dims} shows error {val.failure_message}"
             )
         total_executed_experiments += 1
 
     end = time.time()
     print(f"Total num experiments performed {total_executed_experiments}")
-    print(
-        f"Total number of executions performed {total_executed_experiments * (executor.iterations + 1)}"
-    )
-    best = min(results, key=lambda x: sum(x[1].exec_time) / len(x[1].exec_time))
+    if not results:
+        print("No verified configuration produced timing samples.")
+        return 1
+    best = min(results, key=lambda x: statistics.mean(x[1].exec_time))
 
     total_gpu_kernel_time = sum(sum(x[1].exec_time) for x in results) / 1_000_000_000
-    total_mid_end_comp_time = sum(x[1].opt_time for x in results)
-    total_back_end_comp_time = sum(x[1].codegen_time for x in results)
-    total_preprocess_comp_time = sum(x[1].preprocess_ir_time for x in results)
-    total_count = 0
-    for _, r in results:
-        total_count += len(r.exec_time)
-    total_verify_time = (total_gpu_kernel_time / total_count) * executor.iterations
-    print(f"Time spend executing configs on GPU {total_gpu_kernel_time}")
-    print(
-        f"Time spend executing verification kernel configs on GPU {total_verify_time}"
-    )
+    total_mid_end_comp_time = sum(timing.build.opt_time for _, timing in results)
+    total_back_end_comp_time = sum(timing.build.codegen_time for _, timing in results)
+    total_preprocess_comp_time = sum(timing.build.preprocess_ir_time for _, timing in results)
+    total_count = sum(len(timing.exec_time) for _, timing in results)
+    print(f"Measured {total_count} launches of verified configurations in {total_gpu_kernel_time} GPU seconds")
     print(f"Time spend in optimizing code (middle end)  {total_mid_end_comp_time}")
     print(f"Time spend in codegen code (back end)  {total_back_end_comp_time}")
     print(f"Time spend in preprocess IR {total_preprocess_comp_time}")
-    total_tune_time = end - start
-    total_useful_time = (
-        total_preprocess_comp_time
-        + total_mid_end_comp_time
-        + total_back_end_comp_time
-        + total_gpu_kernel_time
-        + total_verify_time
-    )
-    overhead = (total_tune_time - total_useful_time) / total_tune_time
-    print(
-        f"Time spend in performing actions {total_useful_time} total tune time {total_tune_time} mneme overhead {overhead}"
-    )
+    print(f"Total tuning time was {end - start} seconds")
 
     avg_time = statistics.mean(best[1].exec_time)
     speedup = baseline_time / avg_time
-
-    if len(results) <= 0:
-        print("No valid experiment was executed, returning")
-        return 1
 
     print(
         f"Best config shows speedup over base line : {speedup} and total time: {avg_time}"
@@ -247,7 +230,7 @@ def main(argv: list[str]) -> int:
     executor = AsyncReplayExecutor(
         record_db=args.record_db,
         record_id=args.record_id,
-        iterations=5,
+        stage_chain=default_stage_chain(iterations=5),
         results_db_dir="./",
         num_workers=4,
     )

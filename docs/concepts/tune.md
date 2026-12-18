@@ -237,7 +237,9 @@ Each sampled configuration is executed via an executor:
 
 A key feature is that evaluation includes **correctness validation**:
 
-- `result.verified` indicates whether replay matched the expected recorded behavior.
+- For a completed verification stage, `result.stages["verification"].result.verified`
+  indicates whether the replay matched the recording. Check that timing also
+  completed and produced samples before computing a score.
 
 Typical tuning logic is:
 
@@ -254,7 +256,7 @@ This creates a robust “correctness-first” tuning loop.
 Most users start with:
 
 - objective: minimize mean execution time  
-  `avg_time = mean(result.exec_time)`
+  `avg_time = mean(result.stages["timing"].result.exec_time)`
 
 But Mneme does not enforce the objective. You can optimize:
 
