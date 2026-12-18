@@ -87,12 +87,14 @@ int main() {
           reinterpret_cast<void **>(&workspace), N * sizeof(float))))
     return -1;
   mneme::name(mneme::Span(workspace, N / 2), "scratch");
-  mneme::name(mneme::Span(workspace + N / 2, N / 2), "pressure");
+  mneme::name(mneme::MDSpan(workspace + N / 2, 2, 4, 4), "pressure");
 
   mneme::unname("test_ptr");
   mneme::unname("test_ptr");
   mneme::unname("scratch");
-  mneme::name(mneme::Span(workspace, N / 2), "test_ptr");
+  mneme::annotate(mneme::MDSpan(workspace, 3, 8),
+                  {.threshold = 0.25, .tag = "test_ptr"});
+  mneme::name(mneme::Span(workspace + 24, 8), "density");
   mneme::name(d_ptr, "scratch");
 
   mneme::annotate(mneme::named("pressure"), {.threshold = 0.125});
@@ -121,8 +123,10 @@ int main() {
 // CHECK-RR-DAG: {{^}}Annotation: offset=0 extent=64 threshold=0.001 threshold_kind=1 builtin=9 norm=3{{$}}
 // CHECK-RR-DAG: {{^}}Annotation: offset=64 extent=96 threshold=0.002 threshold_kind=1 builtin=9 norm=2{{$}}
 // CHECK-RR-DAG: {{^}}Annotation: offset=160 extent=96 threshold=0.001 threshold_kind=1 builtin=9 norm=3{{$}}
+// CHECK-RR-DAG: {{^}}Annotation: offset=0 extent=96 threshold=0.25 threshold_kind=0 builtin=9 norm=0{{$}}
 // CHECK-RR-DAG: {{^}}Annotation: offset=128 extent=128 threshold=0.125 threshold_kind=0 builtin=9 norm=0{{$}}
 // CHECK-RR-DAG: NamedView: scratch offset=0 builtin=9 shape=[64]
-// CHECK-RR-DAG: NamedView: test_ptr offset=0 builtin=9 shape=[32]
-// CHECK-RR-DAG: NamedView: pressure offset=128 builtin=9 shape=[32]
+// CHECK-RR-DAG: NamedView: test_ptr offset=0 builtin=9 shape=[3, 8]
+// CHECK-RR-DAG: NamedView: density offset=96 builtin=9 shape=[8]
+// CHECK-RR-DAG: NamedView: pressure offset=128 builtin=9 shape=[2, 4, 4]
 // clang-format on

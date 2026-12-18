@@ -128,6 +128,17 @@ mneme::name(mneme::Span(d_workspace, N), "density");
 mneme::name(mneme::Span(d_workspace + N, N), "pressure");
 ```
 
+Use `mneme::MDSpan` with `name` or `annotate` for contiguous row-major arrays.
+Pass the fastest-varying dimension last.
+During recording, `name` and `annotate` reject zero or negative dimensions
+and byte sizes that overflow.
+The entire array must fit in one allocation.
+
+```cpp
+mneme::annotate(mneme::MDSpan(d_T, Nz, Ny, Nx),
+                {.threshold = 1e-6, .tag = "temperature"});
+```
+
 Use `mneme::named` to set a tolerance without the original pointer.
 
 ```cpp
@@ -139,7 +150,7 @@ During recording, an unknown name or a conflicting `.tag` raises `std::invalid_a
 
 Names must be nonempty and unique within a snapshot.
 Named arrays must have a supported element type and cannot overlap.
-You can repeat the same name for the same array.
+You can repeat a name for the same address, type, and shape.
 
 Mneme releases names when it sees the allocation freed.
 To reuse a name sooner, call `mneme::unname("density")` before naming another array.

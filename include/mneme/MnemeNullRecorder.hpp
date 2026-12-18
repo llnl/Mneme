@@ -16,7 +16,7 @@ class NullRecorder final : public RecorderBackend<VendorTypes> {
 
 public:
   void unnameView(const std::string &) override {}
-  void nameView(const void *, std::optional<size_t>, BuiltinDType,
+  void nameView(const void *, Span<const std::uint64_t>, BuiltinDType,
                 std::string) override {}
   void setMetadataForName(const std::string &, Metadata) override {}
   bool setMetadataForPointer(const void *, Metadata) override { return false; }

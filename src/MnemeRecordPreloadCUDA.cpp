@@ -161,10 +161,10 @@ void mneme_unname_view(const std::string &Name) {
   MnemeRecorderCUDAPreload::instance().unnameView(Name);
 }
 
-void mneme_name_view(const void *Ptr, std::optional<std::size_t> Bytes,
+void mneme_name_view(const void *Ptr, mneme::Span<const std::uint64_t> Shape,
                      mneme::BuiltinDType DType, std::string Name) {
   auto &mneme = MnemeRecorderCUDAPreload::instance();
-  mneme.nameView(Ptr, Bytes, DType, std::move(Name));
+  mneme.nameView(Ptr, Shape, DType, std::move(Name));
 }
 
 void mneme_set_metadata_for_name(const std::string &Name, mneme::Metadata Md) {

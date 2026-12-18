@@ -25,6 +25,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -208,10 +209,69 @@ template <class Container>
 Span(Container &) -> Span<
     std::remove_pointer_t<decltype(std::declval<Container &>().data())>>;
 
+namespace detail {
+enum class MDSpanStatus { Valid, Empty, NegativeExtent, Overflow };
+bool check_mdspan(MDSpanStatus Status);
+} // namespace detail
+
+// A contiguous row-major array.
+template <class T, std::size_t Rank> class MDSpan {
+  static_assert(Rank > 0, "mneme::MDSpan requires at least one dimension");
+
+public:
+  template <class... Dims>
+  constexpr MDSpan(T *Data, Dims... Extents) noexcept : Data(Data) {
+    static_assert(sizeof...(Dims) == Rank, "mneme::MDSpan rank mismatch");
+    static_assert((std::is_integral_v<Dims> && ...),
+                  "mneme::MDSpan requires integer dimensions");
+    static_assert(((sizeof(Dims) <= sizeof(std::uint64_t)) && ...),
+                  "mneme::MDSpan dimensions must fit in 64 bits");
+    Shape = {static_cast<std::uint64_t>(Extents)...};
+    if (((Extents < 0) || ...)) {
+      Status = detail::MDSpanStatus::NegativeExtent;
+      return;
+    }
+    if (((Extents == 0) || ...)) {
+      Status = detail::MDSpanStatus::Empty;
+      return;
+    }
+
+    std::size_t Product = 1;
+    for (auto Dim : Shape) {
+      if (Dim > SIZE_MAX / sizeof(T) / Product) {
+        Status = detail::MDSpanStatus::Overflow;
+        return;
+      }
+      Product *= Dim;
+    }
+    Count = Product;
+  }
+
+  constexpr T *data() const { return Data; }
+  constexpr const auto &shape() const { return Shape; }
+  constexpr std::size_t size() const { return Count; }
+  constexpr std::size_t size_bytes() const { return Count * sizeof(T); }
+
+private:
+  T *Data;
+  std::array<std::uint64_t, Rank> Shape{};
+  std::size_t Count = 0;
+  detail::MDSpanStatus Status = detail::MDSpanStatus::Valid;
+
+  template <class U, std::size_t N>
+  friend void name(const MDSpan<U, N> &, std::string);
+  template <class U, std::size_t N>
+  friend void annotate(const MDSpan<U, N> &, Metadata);
+};
+
+template <class T, class... Dims>
+MDSpan(T *, Dims...) -> MDSpan<T, sizeof...(Dims)>;
+
 // --------- User-facing API ------------------------------------------------
 
 namespace detail {
-void name_impl(const void *Ptr, std::optional<std::size_t> Bytes,
+// An empty shape requests the entire allocation at Ptr as a 1D array.
+void name_impl(const void *Ptr, Span<const std::uint64_t> Shape,
                BuiltinDType DType, std::string Name);
 void unsupported_tag();
 
@@ -225,7 +285,7 @@ void unname(const std::string &Name);
 template <class T> inline void name(T *Ptr, std::string Name) {
   static_assert(has_builtin_dtype_v<std::remove_cv_t<T>>,
                 "mneme::name: T has no BuiltinDType mapping");
-  detail::name_impl(Ptr, std::nullopt,
+  detail::name_impl(Ptr, {nullptr, 0},
                     builtin_dtype_of<std::remove_cv_t<T>>::value,
                     std::move(Name));
 }
@@ -233,9 +293,22 @@ template <class T> inline void name(T *Ptr, std::string Name) {
 template <class T> inline void name(Span<T> Region, std::string Name) {
   static_assert(has_builtin_dtype_v<std::remove_cv_t<T>>,
                 "mneme::name: T has no BuiltinDType mapping");
-  detail::name_impl(
-      Region.data(), detail::checked_bytes(Region.size(), sizeof(T)),
-      builtin_dtype_of<std::remove_cv_t<T>>::value, std::move(Name));
+  detail::checked_bytes(Region.size(), sizeof(T));
+  const std::uint64_t Count = Region.size();
+  detail::name_impl(Region.data(), {&Count, 1},
+                    builtin_dtype_of<std::remove_cv_t<T>>::value,
+                    std::move(Name));
+}
+
+template <class T, std::size_t Rank>
+inline void name(const MDSpan<T, Rank> &Region, std::string Name) {
+  static_assert(has_builtin_dtype_v<std::remove_cv_t<T>>,
+                "mneme::name: T has no BuiltinDType mapping");
+  if (!detail::check_mdspan(Region.Status))
+    return;
+  detail::name_impl(Region.data(), Region.shape(),
+                    builtin_dtype_of<std::remove_cv_t<T>>::value,
+                    std::move(Name));
 }
 
 struct named {
@@ -273,6 +346,17 @@ template <class T> inline void annotate(Span<T> Region, Metadata Md) {
   Md.builtin = builtin_dtype_of<std::remove_cv_t<T>>::value;
   annotate(static_cast<const void *>(Region.data()),
            detail::checked_bytes(Region.size(), sizeof(T)), std::move(Md));
+}
+
+template <class T, std::size_t Rank>
+inline void annotate(const MDSpan<T, Rank> &Region, Metadata Md) {
+  if (!detail::check_mdspan(Region.Status))
+    return;
+  if (Md.tag) {
+    name(Region, std::move(*Md.tag));
+    Md.tag.reset();
+  }
+  annotate(Span(Region.data(), Region.size()), std::move(Md));
 }
 
 } // namespace mneme
