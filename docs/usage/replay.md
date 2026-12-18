@@ -42,14 +42,18 @@ filesystem if possible.
 
 ### External profiling
 
-Use `--kernel-timing off` when an external profiler is used to create a custom report of kernel replays. 
-Mneme skips loading and initializing its internal GPU profiler.
-For example, with `rocprofv3`:
+Use `--kernel-timing off` to disable Mneme's internal GPU profiler when
+profiling externally:
 
 ```bash
 rocprofv3 -i counters.txt --kernel-trace --output-format csv -- \
     mneme replay --kernel-timing off -rdb record.json "default<O3>"
 ```
+
+Warmup defaults to 2 when timing is on and 0 when timing is off, and can be
+set with `--warmup N`. Replay iterations default to 3, and can be set with
+`--iterations N`. Verification adds one kernel invocation, so the
+total is `1 + warmup + iterations`.
 
 ### Stage results
 
@@ -85,8 +89,7 @@ By default the chain has two:
       "status": "cancelled",
       "config": {
         "iterations": 3,
-        "warmup": 2,
-        "kernel_timing": true
+        "warmup": 2
       }
     }
   }
