@@ -37,7 +37,10 @@ fi
 
 log "CI JOB ID IS ${CI_JOB_ID}"
 
+start_disk_monitor
 test_dir="$(mktemp -d)"
+ci_tmp_dirs+=("$test_dir")
+log_tmp_usage created
 mkdir -p ${test_dir}
 
 # Make a copy of src to local FS to accelerate building etc. 
@@ -136,4 +139,5 @@ mneme config cxx || exit $?
 fi
 
 deactivate
+log_tmp_usage before-cleanup
 rm -rf ${test_dir}
