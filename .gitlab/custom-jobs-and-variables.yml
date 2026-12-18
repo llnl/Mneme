@@ -15,9 +15,7 @@ variables:
   SLURM_JOB_NAME: ${CI_PROJECT_NAME}_ci_${CI_JOB_ID}
   FLUX_JOB_NAME: ${CI_PROJECT_NAME}_ci_${CI_JOB_ID}
   PREFERRED_BANK: "asccasc"
-  ALLOC_IDLE_SECONDS: "300"
-  # Runner setup can take several minutes before the first submission.
-  ALLOC_FIRST_JOB_SECONDS: "1200"
+  ALLOC_IDLE_SECONDS: "1200"
 
   POODLE_SHARED_ALLOC: "--exclusive --partition=pdebug --time=10 --nodes=1"
   POODLE_JOB_ALLOC: "--job-name=${SLURM_JOB_NAME} --nodes=1"
@@ -68,13 +66,12 @@ variables:
     - |
       ALLOC_WATCHDOG='
         idle=0
-        limit="$2"
+        limit="$1"
         while [ "${idle}" -lt "${limit}" ]; do
           sleep 30
           if active="$(flux jobs -A -n -f active -o "{id}")"; then
             if [ -n "${active}" ]; then
               idle=0
-              limit="$1"
             else
               idle=$((idle + 30))
             fi
@@ -105,7 +102,7 @@ allocate_resources:
         *)
           SHARED_ALLOC_VAR="${CI_MACHINE^^}_SHARED_ALLOC"
           flux --parent alloc ${!SHARED_ALLOC_VAR} --job-name=${ALLOC_NAME} --bg \
-            bash -c "${ALLOC_WATCHDOG}" alloc-watchdog "${ALLOC_IDLE_SECONDS}" "${ALLOC_FIRST_JOB_SECONDS}"
+            bash -c "${ALLOC_WATCHDOG}" alloc-watchdog "${ALLOC_IDLE_SECONDS}"
           ;;
       esac
   after_script:
