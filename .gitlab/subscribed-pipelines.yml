@@ -5,10 +5,7 @@
 # SPDX-License-Identifier: (MIT)
 ###############################################################################
 
-# The template job to test whether a machine is up.
-# Expects CI_MACHINE defined to machine name.
-# It fails so that "Retry failed jobs" re-runs the check and then creates the
-# skipped sub-pipelines with the machine's current state.
+# Fail so a retry checks availability again.
 .machine-check:
   stage: prerequisites
   interruptible: true
@@ -25,8 +22,6 @@
 
 .pipeline-trigger-rules:
   rules:
-    # For default-branch push pipelines, rules:changes compares against the
-    # previous commit on the branch. Non-default branches compare to develop.
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       changes:
         paths: &pipeline_trigger_paths
@@ -50,11 +45,6 @@
         compare_to: &compare_to_ref "refs/heads/develop"
         paths: *pipeline_trigger_paths
 
-#################################
-#    System Up Check            #
-#################################
-
-# MATRIX
 matrix-up-check:
   variables:
     CI_MACHINE: "matrix"
@@ -70,11 +60,6 @@ tuolumne-up-check:
     CI_MACHINE: "tuolumne"
   extends: [.machine-check, .pipeline-trigger-rules]
 
-#################################
-#    Tioga and Tuolumne         #
-#################################
-# One sub-pipeline per machine runs the C/C++, Python and Spack jobs in a
-# single allocation; .gitlab/path-rules.yml selects the jobs inside it.
 tioga-ci:
   variables:
     CI_MACHINE: "tioga"
@@ -87,9 +72,6 @@ tuolumne-ci:
   needs: [tuolumne-up-check]
   extends: [.machine-ci, .pipeline-trigger-rules]
 
-#################################
-#           Matrix              #
-#################################
 matrix-build-and-test:
   variables:
     CI_MACHINE: "matrix"

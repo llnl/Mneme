@@ -5,97 +5,40 @@
 # SPDX-License-Identifier: (MIT)
 ###############################################################################
 
-# Hubcast names each child pipeline's GitHub check after the pipeline name.
 workflow:
   name: "${CI_MACHINE}-${PIPELINE_KIND}"
-  # A new push cancels this pipeline's interruptible jobs, including a
-  # pending or running allocate_resources, instead of letting it run on.
   auto_cancel:
     on_new_commit: interruptible
 
-# We define the following GitLab pipeline variables:
 variables:
-# In some pipelines we create only one allocation shared among jobs in
-# order to save time and resources. This allocation has to be uniquely
-# named so that we are sure to retrieve it and avoid collisions.
   ALLOC_NAME: ${CI_PROJECT_NAME}_ci_${CI_PIPELINE_ID}
-# Standalone Slurm jobs need a job-scoped unique name for cleanup.
   SLURM_JOB_NAME: ${CI_PROJECT_NAME}_ci_${CI_JOB_ID}
-# Standalone Flux batch jobs need a job-scoped unique name for cleanup.
   FLUX_JOB_NAME: ${CI_PROJECT_NAME}_ci_${CI_JOB_ID}
-# Bank charged when the pipeline user belongs to it; see .select-bank.
   PREFERRED_BANK: "asccasc"
-# A Flux shared allocation ends itself after this many seconds without
-# pending or running jobs; see allocate_resources.
   ALLOC_IDLE_SECONDS: "300"
-# Until its first job arrives the allocation waits this long instead, because
-# a work job can spend minutes in its before_script before it submits.
+  # Runner setup can take several minutes before the first submission.
   ALLOC_FIRST_JOB_SECONDS: "1200"
 
-# Ruby
-# Arguments for top level allocation
-#  RUBY_SHARED_ALLOC: "--exclusive --reservation=ci --time=10 --nodes=1"
-# Arguments for job level allocation
-#  RUBY_JOB_ALLOC: "--reservation=ci --nodes=1"
-# Add variables that should apply to all the jobs on a machine:
-#  RUBY_MY_VAR: "..."
-
-# Poodle
-# Arguments for top level allocation
   POODLE_SHARED_ALLOC: "--exclusive --partition=pdebug --time=10 --nodes=1"
-# Arguments for job level allocation
   POODLE_JOB_ALLOC: "--job-name=${SLURM_JOB_NAME} --nodes=1"
-# Add variables that should apply to all the jobs on a machine:
-#  POODLE_MY_VAR: "..."
 
-# Corona
-# Arguments for top level allocation
-# OPTIONAL: "-o per-resource.count=2" allows to get 2 jobs running on each node.
   CORONA_SHARED_ALLOC: "--exclusive --time-limit=15m --nodes=1"
-# Arguments for job level allocation
   CORONA_JOB_ALLOC: "--job-name=${FLUX_JOB_NAME} --nodes=1 --begin-time=+5s"
-# Add variables that should apply to all the jobs on a machine:
-#  CORONA_MY_VAR: "..."
 
-# Tioga
-# Arguments for top level allocation
-# OPTIONAL: "-o per-resource.count=2" allows to get 2 jobs running on each node.
   TIOGA_SHARED_ALLOC: "--queue=pci --exclusive --time-limit=1h --nodes=1 -o per-resource.count=4"
-# Arguments for job level allocation
   TIOGA_JOB_ALLOC: "--nodes=1 --begin-time=+5s"
-# Add variables that should apply to all the jobs on a machine:
-#  TIOGA_MY_VAR: "..."
 
-# Matrix
-# Time in minutes.
-# Arguments for top level allocation
-# Note: can be set to "OFF" to prevent allocation sharing.
   MATRIX_SHARED_ALLOC: "--gpus=1 --nodes=1 --time=60 --partition=pdebug"
-# Arguments for job level allocation
-# --overlap lets the job steps share the allocation's GPU and cores, so they
-# run concurrently instead of one after another.
   MATRIX_JOB_ALLOC: "--gpus=1 --nodes=1 --overlap"
 
-# Tuo
-# Arguments for top level allocation
-# OPTIONAL: "-o per-resource.count=2" allows to get 2 jobs running on each node.
   TUOLUMNE_SHARED_ALLOC: "--queue=pci --exclusive --time-limit=1h --nodes=1 -o per-resource.count=4"
-# Arguments for job level allocation
   TUOLUMNE_JOB_ALLOC: "--nodes=1 --begin-time=+5s"
-# Add variables that should apply to all the jobs on a machine:
-#  TUOLUMNE_MY_VAR: "..."
 
-# Configuration shared by build and test jobs specific to this project.
-# Not all configuration can be shared. Here projects can fine tune the
-# CI behavior.
-# See Umpire for an example (export junit test reports).
 .custom_job:
   variables:
     JOB_TEMPLATE_CANNOT_BE_EMPTY: "True"
 
-# Hubcast runs pipelines as the PR author, who may not belong to
-# PREFERRED_BANK. Charge PREFERRED_BANK when the user belongs to it and the
-# user's default bank otherwise.
+# Some PR authors lack access to the preferred bank.
 .select-bank:
   before_script:
     - |
@@ -119,10 +62,7 @@ variables:
         echo "### ${USER} is not in bank ${PREFERRED_BANK}; using the default bank"
       fi
 
-# Runs on the allocated node as the Flux allocation's initial program, so the
-# allocation ends once no job has been pending or running inside it for $1
-# seconds ($2 seconds before the first job). This releases the node when release_resources never runs, for
-# example after work jobs are canceled or allocate_resources is retried.
+# End idle Flux allocations if cancellation skips release_resources.
 .alloc-watchdog:
   script:
     - |
@@ -146,15 +86,11 @@ variables:
         echo "### No jobs for ${limit} seconds; ending the allocation"
       '
 
-# Overrides the RADIUSS allocate_resources job. The allocation request is
-# interruptible so that a new push cancels it, and after_script withdraws the
-# request when the job is canceled or times out.
 allocate_resources:
   interruptible: true
-  # The script stops five minutes before the job times out, which leaves
-  # after_script the time to withdraw a request that is still pending.
   timeout: 2h
   variables:
+    # Reserve five minutes for after_script to cancel pending requests.
     RUNNER_SCRIPT_TIMEOUT: 115m
   before_script:
     - !reference [.select-bank, before_script]
@@ -193,7 +129,7 @@ allocate_resources:
         fi
       fi
 
-# Remove only this job's clone; CI_BUILDS_DIR is shared with concurrent jobs.
+# Concurrent jobs share the parent directory.
 .remove-builds-dir:
   after_script:
     - rm -rf ${CI_PROJECT_DIR}

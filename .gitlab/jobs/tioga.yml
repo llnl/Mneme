@@ -5,50 +5,16 @@
 # SPDX-License-Identifier: (MIT)
 ###############################################################################
 
-# We require project to define their job command using a variable (JOB_CMD).
-# In customization/gitlab-ci.yml, we encourage to define this variable as
-# non-expandable, so that project can use nested variables to configure the job
-# command. The caveat is that the reproducer here cannot capture the
-# definition of these variables in a generic fashion. By overriding the
-# following section, projects can specify the variables to define in the
-# reproducer to exactly reproduce the CI build.
 .tioga_reproducer_vars:
   script:
     - echo -e "Running on tioga\n"
 
-# With GitLab CI, included files cannot be empty.
-# TODO: remove when you have at least on job defined.
 variables:
   INCLUDED_FILE_CANNOT_BE_EMPTY: "True"
 
-###############
-# Explanations:
-###############
-# RADIUSS Shared CI provides a pipeline for each machine, where a template job
-# is provided. Each of your jobs must extend this template to be added to the
-# list of jobs running on the associated machine.
-#
-# The job template then expects you to define the "JOB_CMD" variable with the
-# one line command used to trigger the build and test of your project.
-#
-# We suggest that you set your command in such a way that you can then
-# customize it per job with variables. E.g.:
-# "./path/to/my_ci_script ${A_VARIABLE}"
-
-## Adding jobs defined by the project.
-## Note: placing the extends section first allows you to override part of the
-## shared implementation if needed (and if you know what you are doing).
-#<job-name (typically build target description)>:
-#  extends: .job_on_<machine>
-#  variables:
-#    <A_VARIABLE>: "<with job specific value>"
-
-# The path groups that select which jobs a change needs.
 include:
   - local: '.gitlab/path-rules.yml'
 
-# All tioga jobs run in one child pipeline and share its allocation. JOB_CMD is
-# set per job because the parent pipeline does not forward one.
 .base-job:
   extends: .job_on_tioga
   interruptible: true
@@ -80,7 +46,6 @@ tioga-test-python-cov:
       - MNEME_CI_ROCM_VERSION: ["6.4.3", "7.1.1"]
         MNEME_CI_PYTHON_VERSION: ["3.14"]
 
-# The Spack tests wait for the build and Python jobs to pass.
 test-spack-tioga:
   extends: [.base-job, .spack-rules]
   stage: jobs-stage-2

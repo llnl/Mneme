@@ -5,9 +5,6 @@
 # SPDX-License-Identifier: (MIT)
 ###############################################################################
 
-# Path groups deciding which kinds of jobs a change needs. The parent pipeline
-# applies them to the Matrix trigger jobs, and the Tioga and Tuolumne child
-# pipelines apply them to their jobs.
 .spack-rules:
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
@@ -26,8 +23,6 @@
 
 .core-build-rules:
   rules:
-    # For default-branch push pipelines, rules:changes compares against the
-    # previous commit on the branch. Non-default branches compare to develop.
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       changes:
         paths: &core_build_paths
@@ -46,8 +41,6 @@
 
 .python-rules:
   rules:
-    # For default-branch push pipelines, rules:changes compares against the
-    # previous commit on the branch. Non-default branches compare to develop.
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       changes:
         paths: &python_paths

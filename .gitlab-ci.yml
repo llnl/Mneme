@@ -5,62 +5,18 @@
 # SPDX-License-Identifier: (MIT)
 ###############################################################################
 
-# DESCRIPTION:
-###############################################################################
-# General GitLab pipelines configurations for supercomputers and Linux clusters
-# at Lawrence Livermore National Laboratory (LLNL).
-# This entire pipeline is LLNL-specific
-#
-# Important note: This file is a template provided by llnl/radiuss-shared-ci.
-# Remains to set variable values, change the reference to the radiuss-shared-ci
-# repo, opt-in and out optional features. The project can then extend it with
-# additional stages.
-#
-# In addition, each project should copy over and complete:
-# - .gitlab/custom-jobs-and-variables.yml
-# - .gitlab/subscribed-pipelines.yml
-#
-# The jobs should be specified in a file local to the project,
-# - .gitlab/jobs/${CI_MACHINE}.yml
-# or generated (see LLNL/Umpire for an example).
-###############################################################################
-
-# We define the following GitLab pipeline variables:
+# Keep JOB_CMD out of parent defaults because forwarded variables override child jobs.
 variables:
-##### LC GITLAB CONFIGURATION
-# Keep Mneme clones out of the default ~/.jacamar-ci/builds, which other
-# projects' CI jobs share and clean up.
+  # Other projects clean the default shared build directory.
   CUSTOM_CI_BUILDS_DIR: "/usr/workspace/LExperts/mneme-gitlab-runner"
-# Tells Gitlab to recursively update the submodules when cloning the project.
-#  GIT_SUBMODULE_STRATEGY: recursive
 
-##### PROJECT VARIABLES
-# We build the projects in the CI clone directory.
-# Used in script/gitlab/build_and_test.sh script.
-# TODO: add a clean-up mechanism.
   BUILD_ROOT: ${CI_PROJECT_DIR}
 
-##### SHARED_CI CONFIGURATION
-# Required information about GitHub repository
   GITHUB_PROJECT_NAME: "Mneme"
   GITHUB_PROJECT_ORG: "LLNL"
-# JOB_CMD, the command a job runs, is not set here: a variable set in this file
-# is forwarded to the sub-pipelines and would override the per-job values in
-# .gitlab/jobs/tioga.yml and .gitlab/jobs/tuolumne.yml. The Matrix trigger jobs
-# set it in .gitlab/subscribed-pipelines.yml.
 
-# We organize the tests with sub-pipelines. Tioga and Tuolumne each run all of
-# their jobs in one sub-pipeline so that they queue for a single allocation.
-# Matrix keeps one sub-pipeline per kind of test.
-
-# Create a minimal pipeline for metadata-only changes so GitHub still receives
-# a passing GitLab status. The per-test-kind path groups live in
-# .gitlab/path-rules.yml because YAML anchors do not carry across included
-# files.
 workflow:
   rules:
-    # For default-branch push pipelines, rules:changes compares against the
-    # previous commit on the branch. Non-default branches compare to develop.
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       changes:
         paths: &pipeline_trigger_paths
@@ -105,13 +61,13 @@ workflow:
       when: always
     - when: always
 
-# High level stages
 stages:
   - prerequisites
   - build-and-test
   - test-spack
   - test-python-cov
 
+# GitHub still needs a status for documentation changes.
 meta-only:
   stage: prerequisites
   interruptible: true
@@ -127,8 +83,6 @@ meta-only:
   script:
     - echo "Meta-only change detected; skipping heavy GitLab CI."
 
-# Template for jobs triggering the sub-pipeline that runs every kind of test on
-# one machine:
 .machine-ci:
   stage: build-and-test
   interruptible: true
@@ -139,14 +93,12 @@ meta-only:
       - project: 'radiuss/radiuss-shared-ci'
         ref: 'v2025.12.1'
         file: 'pipelines/${CI_MACHINE}.yml'
-      # Included after the RADIUSS pipeline so that its job overrides win.
       - local: '.gitlab/custom-jobs-and-variables.yml'
       - local: '.gitlab/jobs/${CI_MACHINE}.yml'
     strategy: depend
     forward:
       pipeline_variables: true
 
-# Template for jobs triggering a build-and-test sub-pipeline:
 .build-and-test:
   stage: build-and-test
   interruptible: true
@@ -157,15 +109,8 @@ meta-only:
       - project: 'radiuss/radiuss-shared-ci'
         ref: 'v2025.12.1'
         file: 'pipelines/${CI_MACHINE}.yml'
-      # Included after the RADIUSS pipeline so that its job overrides win.
       - local: '.gitlab/custom-jobs-and-variables.yml'
-      # Add your jobs
-      # you can use a local file
       - local: '.gitlab/jobs/${CI_MACHINE}.yml'
-      # or a file generated in the previous steps
-      # - artifact: '${CI_MACHINE}-jobs.yml'
-      #   job: 'generate-job-file'
-      # (See Umpire CI setup for an example).
     strategy: depend
     forward:
       pipeline_variables: true
@@ -180,7 +125,6 @@ meta-only:
       - project: 'radiuss/radiuss-shared-ci'
         ref: 'v2025.12.1'
         file: 'pipelines/${CI_MACHINE}.yml'
-      # Included after the RADIUSS pipeline so that its job overrides win.
       - local: '.gitlab/custom-jobs-and-variables.yml'
       - local: '.gitlab/jobs/${CI_MACHINE}-spack.yml'
     strategy: depend
@@ -197,7 +141,6 @@ meta-only:
       - project: 'radiuss/radiuss-shared-ci'
         ref: 'v2025.12.1'
         file: 'pipelines/${CI_MACHINE}.yml'
-      # Included after the RADIUSS pipeline so that its job overrides win.
       - local: '.gitlab/custom-jobs-and-variables.yml'
       - local: '.gitlab/jobs/${CI_MACHINE}-python-cov.yml'
     strategy: depend
@@ -205,9 +148,7 @@ meta-only:
       pipeline_variables: true
 
 include:
-  # Sets ID tokens for every job using `default:`
   - project: 'lc-templates/id_tokens'
     file: 'id_tokens.yml'
   - local: '.gitlab/path-rules.yml'
-  # pipelines subscribed by the project
   - local: '.gitlab/subscribed-pipelines.yml'
