@@ -22,6 +22,10 @@
 
 .pipeline-trigger-rules:
   rules:
+    - if: '$CI_MACHINE == "tioga" && $ON_TIOGA == "OFF"'
+      when: never
+    - if: '$CI_MACHINE == "tuolumne" && $ON_TUOLUMNE == "OFF"'
+      when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       changes:
         paths: &pipeline_trigger_paths
