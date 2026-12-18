@@ -782,7 +782,7 @@ class Replay(BaseExecutor):
             required=False,
             type=int,
             help="The number of warmup iterations to run before the actual timing runs; defaults to zero when --kernel-timing off",
-            default=2,
+            default=None,
         )
 
         parser.add_argument(
