@@ -16,8 +16,10 @@ stage to the chain.
 
 Public API
 ----------
-VerificationStage, TimingStage:
-  The stages of the default chain.
+VerificationStage, LaunchStage, TimingStage:
+  Verification followed by timed or untimed replay launches.
+KernelLaunchStage:
+  Shared build and load behavior for kernel launch stages.
 StageChain, default_stage_chain:
   The configurable sequence of stages and the chain Mneme uses by default.
 """
@@ -36,6 +38,7 @@ from mneme.mneme_types import (
     BuildStats,
     ExperimentConfiguration,
     ExperimentResult,
+    LaunchResult,
     StageOutcome,
     StageResult,
     TimingResult,
@@ -303,13 +306,38 @@ class VerificationStage(ReplayStage):
         return result.verified
 
 
+class KernelLaunchStage(ReplayStage):
+    """Build without auto-init memsets, load the kernel, and run its launch stage."""
+
+    def execute(self, experiment: ReplayExperiment) -> LaunchResult:
+        artifact = experiment.build(BuildVariant(purge_autoinit=True))
+        with experiment.load(artifact) as kernel:
+            return self.launch(kernel, artifact.stats)
+
+    @abstractmethod
+    def launch(self, kernel: LoadedKernel, build: BuildStats) -> LaunchResult:
+        """Launch a loaded kernel and report the stage's measurements."""
+
+
 @dataclass(frozen=True)
-class TimingStage(ReplayStage):
+class LaunchStage(KernelLaunchStage):
+    """Launch without internal profiling and report build and resource usage."""
+
+    kind: ClassVar[str] = LaunchResult.kind
+    launches: int = 1
+
+    def launch(self, kernel: LoadedKernel, build: BuildStats) -> LaunchResult:
+        kernel.launch(self.launches)
+        return LaunchResult.from_kernel(kernel, build)
+
+
+@dataclass(frozen=True)
+class TimingStage(KernelLaunchStage):
     """
     Run ``warmup + iterations`` launches and read the kernel's resource usage.
 
     The kernel is built with Clang's auto-init memsets removed. Only measurements after
-    warmup are returned when internal timing is enabled.
+    warmup are returned.
 
     Attributes
     ----------
@@ -317,40 +345,23 @@ class TimingStage(ReplayStage):
         Number of measured launches.
     warmup : int
         Number of launches before the measured ones.
-    kernel_timing : bool
-        Whether to initialize the internal profiler and collect GPU timings.
-        When false, launches and resource measurements still run, but
-        ``exec_time`` is empty so an external profiler can own GPU profiling.
     """
 
     kind: ClassVar[str] = TimingResult.kind
 
     iterations: int = 3
     warmup: int = 2
-    kernel_timing: bool = True
 
     def prepare_process(self) -> None:
-        if self.kernel_timing:
-            init_profiler()
+        init_profiler()
 
-    def execute(self, experiment: ReplayExperiment) -> TimingResult:
-        artifact = experiment.build(BuildVariant(purge_autoinit=True))
+    def launch(self, kernel: LoadedKernel, build: BuildStats) -> TimingResult:
         launches = self.iterations + self.warmup
-        with experiment.load(artifact) as kernel:
-            measurements = []
-            if self.kernel_timing:
-                with GpuKernelTimer(kernel.name, launches) as timer:
-                    kernel.launch(launches)
-                measurements = timer.measurements[self.warmup:launches]
-            else:
-                kernel.launch(launches)
-            return TimingResult(
-                build=artifact.stats,
-                exec_time=measurements,
-                reg_usage=kernel.reg_usage,
-                const_mem_usage=kernel.const_mem,
-                local_mem_usage=kernel.local_mem,
-            )
+        with GpuKernelTimer(kernel.name, launches) as timer:
+            kernel.launch(launches)
+        return TimingResult.from_kernel(
+            kernel, build, exec_time=timer.measurements[self.warmup:launches]
+        )
 
 
 @dataclass
@@ -463,11 +474,16 @@ def default_stage_chain(
     short_circuit: bool = False,
     kernel_timing: bool = True,
 ) -> StageChain:
-    """The chain Mneme executes by default: verification, then timing."""
+    """Verification followed by timing, or untimed launches for external profiling."""
+    launch_stage = (
+        TimingStage(iterations=iterations, warmup=warmup)
+        if kernel_timing
+        else LaunchStage(launches=iterations + warmup)
+    )
     return StageChain(
         (
             VerificationStage(),
-            TimingStage(iterations=iterations, warmup=warmup, kernel_timing=kernel_timing),
+            launch_stage,
         ),
         short_circuit=short_circuit,
     )
