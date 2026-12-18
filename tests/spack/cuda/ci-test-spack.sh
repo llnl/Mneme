@@ -2,6 +2,9 @@
 
 set -e
 
+source "${CI_PROJECT_DIR}/scripts/gitlab/mneme-common-ci.sh"
+start_disk_monitor "/tmp/spack-${CI_JOB_ID}" "/tmp/mneme-spack-env-${CI_JOB_ID}" "/tmp/proteus-${CI_JOB_ID}"
+
 ml load cuda/${MNEME_CI_CUDA_VERSION}
 ml load clang/${MNEME_CI_LLVM_VERSION}
 
@@ -59,7 +62,7 @@ spack add mneme@git.${CI_COMMIT_SHA} ~python +cuda cuda_arch=${MNEME_CI_CUDA_ARC
 spack concretize -f
 spack install -v
 
-# Cleanup.
+log_tmp_usage before-cleanup
 rm -rf ${SPACK_USER_CACHE_PATH}
 rm -rf /tmp/mneme-spack-env-${CI_JOB_ID}
 rm -rf /tmp/spack-${CI_JOB_ID}

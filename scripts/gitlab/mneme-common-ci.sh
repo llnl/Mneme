@@ -28,3 +28,45 @@ setup_conda_env(){
   fi
   conda activate "${CONDA_ENV_DIR}"
 }
+
+log_tmp_usage() {
+  local phase=$1 dir
+  echo "[disk] $(date -u +%FT%TZ) host=$HOSTNAME job=${CI_JOB_ID} phase=$phase TMPDIR=${TMPDIR:-/tmp}"
+  local paths=(/tmp)
+  if [[ -n $TMPDIR && $TMPDIR != /tmp ]]; then
+    paths+=("$TMPDIR")
+  fi
+  df -h "${paths[@]}" || true
+  df -i "${paths[@]}" || true
+  if [[ $phase != sample ]]; then
+    for dir in "${ci_tmp_dirs[@]}"; do
+      if [[ -d $dir ]]; then
+        du -sh -- "$dir" || true
+      else
+        echo "[disk] absent $dir"
+      fi
+    done
+  fi
+}
+
+stop_disk_monitor() {
+  kill "$disk_monitor_pid" 2>/dev/null || true
+  wait "$disk_monitor_pid" 2>/dev/null || true
+  log_tmp_usage "exit-$1"
+}
+
+start_disk_monitor() {
+  ci_tmp_dirs=("$@")
+  log_tmp_usage start
+  (
+    trap 'kill "$timer" 2>/dev/null || true; exit 0' TERM
+    while kill -0 "$$" 2>/dev/null; do
+      sleep 15 &
+      timer=$!
+      wait "$timer"
+      log_tmp_usage sample
+    done
+  ) &
+  disk_monitor_pid=$!
+  trap 'stop_disk_monitor "$?"' EXIT
+}

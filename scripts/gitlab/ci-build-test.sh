@@ -24,13 +24,17 @@ else
   fi
 fi
 
+start_disk_monitor
 temp_dir=$(mktemp -d)
+ci_tmp_dirs+=("$temp_dir")
 echo "Temporary directory created at: $temp_dir"
 host=$(hostname)
 host=${host//[0-9]/}
 mkdir -p ${temp_dir}/build-${host};
 build_dir=${temp_dir}/build-${host}
 installDir=$(mktemp -d)
+ci_tmp_dirs+=("$installDir")
+log_tmp_usage created
 
 mneme_src=$(pwd)
 pushd $build_dir
