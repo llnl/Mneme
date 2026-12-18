@@ -297,7 +297,7 @@ def test_trace_pipeline_covers_stages_and_preserves_execution(
     comparison, = [e for e in events if e["name"] == "verify.compare"]
     assert comparison["args"]["verified"] is verified
     timing, = [e for e in events if e["name"] == "execution.timing"]
-    assert timing["args"] == {"iterations": 3, "warmup": 2, "kernel_timing": True}
+    assert timing["args"] == {"iterations": 3, "warmup": 2}
     assert len(flushes) >= 5
 
 
@@ -323,7 +323,7 @@ def test_failed_stage_is_recorded_traced_and_cancels_later_stages(monkeypatch):
             "verification", "build failed", {"record_build_stats": False}
         ),
         "timing": StageOutcome.cancelled(
-            "timing", {"iterations": 3, "warmup": 2, "kernel_timing": True}
+            "timing", {"iterations": 3, "warmup": 2}
         ),
     }
     assert outcome.last_artifact is None
@@ -846,21 +846,26 @@ def test_execute_orchestrates_verification_and_timing_stages(
         outcome = executor.execute(mod.ExperimentConfiguration(), ir)
 
     assert outcome.result.gpu_id == 3
+    assert list(outcome.result.stages) == ["verification", "timing" if kernel_timing else "launch"]
+    stage_kind = "timing" if kernel_timing else "launch"
+    stage_config = {"iterations": 3, "warmup": 2} if kernel_timing else {"launches": 5}
     timed = verified or not short_circuit
     assert outcome.result.chain_config == {"short_circuit": short_circuit}
     assert outcome.result.stages["verification"].config == {"record_build_stats": False}
     assert outcome.result.stages["verification"].result.verified is verified
-    assert (outcome.result.stages["timing"].status is StageStatus.COMPLETED) is timed
+    assert (outcome.result.stages[stage_kind].status is StageStatus.COMPLETED) is timed
     if not timed:
-        assert outcome.result.stages["timing"] == StageOutcome.cancelled(
-            "timing", {"iterations": 3, "warmup": 2, "kernel_timing": kernel_timing}
+        assert outcome.result.stages[stage_kind] == StageOutcome.cancelled(
+            stage_kind, stage_config
         )
     else:
-        assert outcome.result.stages["timing"].config == {
-            "iterations": 3, "warmup": 2, "kernel_timing": kernel_timing
-        }
-        timing = outcome.result.stages["timing"].result
-        assert timing.exec_time == ([2, 3, 4] if kernel_timing else [])
+        assert outcome.result.stages[stage_kind].config == stage_config
+        timing = outcome.result.stages[stage_kind].result
+        if kernel_timing:
+            assert timing.exec_time == [2, 3, 4]
+        else:
+            assert type(timing) is replay_stages.LaunchResult
+            assert "exec_time" not in timing.to_dict()
         assert timing.reg_usage == device_func.reg_usage
     assert len(builds) == (2 if has_auto_init and timed else 1)
 
@@ -871,7 +876,7 @@ def test_execute_orchestrates_verification_and_timing_stages(
     if timed:
         timing_ir, timing_buffer = builds[-1]
         assert '!"auto-init"' not in str(timing_ir)
-        assert outcome.result.stages["timing"].result.build.obj_size == timing_buffer.get_size()
+        assert outcome.result.stages[stage_kind].result.build.obj_size == timing_buffer.get_size()
         expected_loads.append(timing_buffer)
         expected_launches.append(5)
     assert loaded == expected_loads

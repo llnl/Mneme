@@ -11,11 +11,25 @@ from mneme.mneme_types import (
     StageOutcome,
     StageResult,
     StageStatus,
+    LaunchResult,
     TimingResult,
     VerificationResult,
     _to_serializable,
     register_stage_result,
 )
+
+
+def test_launch_result_roundtrips_under_its_own_stage_kind():
+    launch = LaunchResult(
+        build=BuildStats(obj_size=128), reg_usage=17,
+        const_mem_usage=33, local_mem_usage=44,
+    )
+    result = ExperimentResult({"launch": StageOutcome.completed(launch, {"launches": 5})})
+    data = result.to_dict()
+    assert "exec_time" not in data["stages"]["launch"]["result"]
+    restored = ExperimentResult.from_dict(data)
+    assert type(restored.stages["launch"].result) is LaunchResult
+    assert restored == result
 
 
 def test_dim3_to_dict_and_from_dict_roundtrip():
