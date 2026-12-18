@@ -21,6 +21,7 @@ classifiers = [
 ]
 dependencies = [
   "PyYAML>=6.0",
+  "numpy>=1.23.5",
 ]
 
 [project.optional-dependencies]

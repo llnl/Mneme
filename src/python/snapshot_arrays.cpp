@@ -1,0 +1,53 @@
+#include "llvm/core.h"
+#include <mneme/MnemeAnnotation.hpp>
+#include <mneme/MnemePython.hpp>
+#include <mneme/MnemeSnapshotFormat.hpp>
+
+using namespace mneme;
+
+namespace {
+// Name, Shape and Data borrow storage from HostSnapshot.
+struct ArrayView {
+  const char *Name;
+  size_t NameSize;
+  const uint64_t *Shape;
+  size_t Rank;
+  uint64_t Offset;
+  uintptr_t Address;
+  const uint8_t *Data;
+  const char *DType;
+};
+
+struct HostSnapshot {
+  Snapshot<Vendor> State;
+  std::vector<ArrayView> Arrays;
+};
+} // namespace
+
+extern "C" {
+API_EXPORT(HostSnapshot *)
+MnemePy_openHostSnapshot(const char *Kernel, const char *File, const char *Base,
+                         const ArrayView **Arrays, size_t *Count) {
+  auto Reader = SnapshotFormatRegistry<Vendor>::open(File);
+  if (Reader->requiresBaseSnapshot() && !Base)
+    return nullptr;
+
+  auto Host = std::make_unique<HostSnapshot>();
+  Host->State =
+      Reader->read(Kernel, BaseSnapshotSource<Vendor>(Base ? Base : ""));
+  for (const auto &[Address, Blob] : Host->State.DeviceMemory) {
+    for (const auto &View : Blob.getNamedViews()) {
+      Host->Arrays.push_back(
+          {View.Name.data(), View.Name.size(), View.Shape.data(),
+           View.Shape.size(), View.Offset,
+           reinterpret_cast<uintptr_t>(Address) + View.Offset,
+           Blob.getHostData() + View.Offset, builtinTypeName(View.DType)});
+    }
+  }
+  *Arrays = Host->Arrays.data();
+  *Count = Host->Arrays.size();
+  return Host.release();
+}
+
+API_EXPORT(void) MnemePy_closeHostSnapshot(HostSnapshot *Host) { delete Host; }
+}

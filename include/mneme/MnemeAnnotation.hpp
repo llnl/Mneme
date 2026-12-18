@@ -73,6 +73,35 @@ constexpr std::size_t builtinByteWidth(BuiltinDType builtin) {
   return 0;
 }
 
+// Return the scalar type name, or nullptr for an unknown value.
+constexpr const char *builtinTypeName(BuiltinDType builtin) {
+  switch (builtin) {
+  case BuiltinDType::U8:
+    return "uint8";
+  case BuiltinDType::U16:
+    return "uint16";
+  case BuiltinDType::U32:
+    return "uint32";
+  case BuiltinDType::U64:
+    return "uint64";
+  case BuiltinDType::I8:
+    return "int8";
+  case BuiltinDType::I16:
+    return "int16";
+  case BuiltinDType::I32:
+    return "int32";
+  case BuiltinDType::I64:
+    return "int64";
+  case BuiltinDType::F16:
+    return "float16";
+  case BuiltinDType::F32:
+    return "float32";
+  case BuiltinDType::F64:
+    return "float64";
+  }
+  return nullptr;
+}
+
 // How to interpret `threshold`.
 enum class ThresholdKind : std::uint8_t {
   Absolute = 0,

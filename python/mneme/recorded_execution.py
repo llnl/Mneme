@@ -27,6 +27,7 @@ import json
 from ctypes import POINTER, byref, c_size_t, c_bool, c_char_p, c_int, c_void_p
 from dataclasses import dataclass
 from enum import Enum
+from functools import cached_property
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -203,6 +204,22 @@ class MemStateRef:
         self._load = False
         self._num_args = None
         self._args = None
+
+    @cached_property
+    def arrays(self):
+        """Inspect named arrays on the host, independently of device replay."""
+        from .snapshot_arrays import SnapshotArrays
+
+        return SnapshotArrays(self.fn, self.kernel_name, self.base_prologue_fn)
+
+    def __getitem__(self, name):
+        return self.arrays[name]
+
+    def __contains__(self, name):
+        return name in self.arrays
+
+    # Prevent the sequence fallback from trying self[0], self[1], ...
+    __iter__ = None
 
     def _dispose(self):
         if self._state is not None:
