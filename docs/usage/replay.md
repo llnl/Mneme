@@ -213,3 +213,26 @@ A stage tells a chain with `short_circuit` set to stop by overriding
 The chain is pickled into tuning worker processes, so define stages in an
 importable module, and import it before loading saved results that hold its
 kind.
+
+### Inspecting replay outputs
+
+Inside a custom stage's `execute` method, compare a named array from the
+recording with the result of the latest launch.
+
+```python
+import numpy as np
+
+expected = experiment.recording.epilogue["flux"]
+artifact = experiment.build(BuildVariant(purge_autoinit=False))
+with experiment.load(artifact) as kernel:
+    result = kernel.launch(1)
+    actual = result.memory["flux"]
+
+np.testing.assert_allclose(actual, expected, rtol=1e-6)
+```
+
+`result.memory` reads live device memory while the executor is open.
+A later launch overwrites that memory, even for earlier results.
+To keep a value, read it before launching again.
+Each lookup copies only the requested array into a read-only NumPy array
+that remains valid after the executor closes.
