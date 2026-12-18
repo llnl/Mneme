@@ -43,22 +43,53 @@ variables:
 #  variables:
 #    <A_VARIABLE>: "<with job specific value>"
 
+# The path groups that select which jobs a change needs.
+include:
+  - local: '.gitlab/path-rules.yml'
+
+# All tioga jobs run in one child pipeline and share its allocation. JOB_CMD is
+# set per job because the parent pipeline does not forward one.
 .base-job:
   extends: .job_on_tioga
   interruptible: true
   before_script:
     - !reference [.select-bank, before_script]
-    - echo "=== Start CI Build and Test==="
+
+build-and-test-tioga:
+  extends: [.base-job, .core-build-rules]
+  variables:
+    JOB_CMD: "scripts/gitlab/ci-build-test.sh"
   after_script:
     - !reference [.clean-flux-allocation, after_script]
     - !reference [.remove-builds-dir, after_script]
-    - echo "=== End CI Build and Test==="
-
-.build-variants:
   parallel:
     matrix:
       - MNEME_CI_ENABLE_LOGGER: ["on", "off"]
         MNEME_CI_ROCM_VERSION: ["6.4.3", "7.1.1", "7.2.0"]
 
-build-and-test-tioga:
-  extends: [.base-job, .build-variants]
+tioga-test-python-cov:
+  extends: [.base-job, .python-rules]
+  variables:
+    JOB_CMD: "scripts/gitlab/ci-python-test.sh"
+  after_script:
+    - !reference [.clean-flux-allocation, after_script]
+  parallel:
+    matrix:
+      - MNEME_CI_ROCM_VERSION: ["7.2.0"]
+        MNEME_CI_PYTHON_VERSION: ["3.11", "3.12", "3.13", "3.14"]
+      - MNEME_CI_ROCM_VERSION: ["6.4.3", "7.1.1"]
+        MNEME_CI_PYTHON_VERSION: ["3.14"]
+
+# The Spack tests wait for the build and Python jobs to pass.
+test-spack-tioga:
+  extends: [.base-job, .spack-rules]
+  stage: jobs-stage-2
+  variables:
+    JOB_CMD: "tests/spack/hip/ci-test-spack.sh"
+    MNEME_CI_AMDGPU_TARGET: "gfx90a"
+  after_script:
+    - !reference [.clean-flux-allocation, after_script]
+    - !reference [.remove-builds-dir, after_script]
+  parallel:
+    matrix:
+      - MNEME_CI_ROCM_VERSION: ["6.4.3", "7.1.1", "7.2.0"]

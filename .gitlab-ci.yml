@@ -44,20 +44,19 @@ variables:
 # Required information about GitHub repository
   GITHUB_PROJECT_NAME: "Mneme"
   GITHUB_PROJECT_ORG: "LLNL"
-# Set the build-and-test command.
-# Nested variables are allowed and useful to customize the job command. We
-# prevent variable expansion so that you can define them at job level.
-  JOB_CMD:
-    value: "scripts/gitlab/ci-build-test.sh"
-    expand: false
+# JOB_CMD, the command a job runs, is not set here: a variable set in this file
+# is forwarded to the sub-pipelines and would override the per-job values in
+# .gitlab/jobs/tioga.yml and .gitlab/jobs/tuolumne.yml. The Matrix trigger jobs
+# set it in .gitlab/subscribed-pipelines.yml.
 
-# We organize the build-and-test stage with sub-pipelines. Each sub-pipeline
-# corresponds to a test batch on a given machine.
+# We organize the tests with sub-pipelines. Tioga and Tuolumne each run all of
+# their jobs in one sub-pipeline so that they queue for a single allocation.
+# Matrix keeps one sub-pipeline per kind of test.
 
 # Create a minimal pipeline for metadata-only changes so GitHub still receives
-# a passing GitLab status. The per-stage path groups live in
-# .gitlab/subscribed-pipelines.yml because YAML anchors do not carry across
-# included files.
+# a passing GitLab status. The per-test-kind path groups live in
+# .gitlab/path-rules.yml because YAML anchors do not carry across included
+# files.
 workflow:
   rules:
     # For default-branch push pipelines, rules:changes compares against the
@@ -128,6 +127,24 @@ meta-only:
   script:
     - echo "Meta-only change detected; skipping heavy GitLab CI."
 
+# Template for jobs triggering the sub-pipeline that runs every kind of test on
+# one machine:
+.machine-ci:
+  stage: build-and-test
+  interruptible: true
+  variables:
+    PIPELINE_KIND: ci
+  trigger:
+    include:
+      - local: '.gitlab/custom-jobs-and-variables.yml'
+      - project: 'radiuss/radiuss-shared-ci'
+        ref: 'v2025.12.1'
+        file: 'pipelines/${CI_MACHINE}.yml'
+      - local: '.gitlab/jobs/${CI_MACHINE}.yml'
+    strategy: depend
+    forward:
+      pipeline_variables: true
+
 # Template for jobs triggering a build-and-test sub-pipeline:
 .build-and-test:
   stage: build-and-test
@@ -187,5 +204,6 @@ include:
   # Sets ID tokens for every job using `default:`
   - project: 'lc-templates/id_tokens'
     file: 'id_tokens.yml'
+  - local: '.gitlab/path-rules.yml'
   # pipelines subscribed by the project
   - local: '.gitlab/subscribed-pipelines.yml'

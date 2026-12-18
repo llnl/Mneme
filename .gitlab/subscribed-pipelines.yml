@@ -50,67 +50,6 @@
         compare_to: &compare_to_ref "refs/heads/develop"
         paths: *pipeline_trigger_paths
 
-.spack-rules:
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-      changes:
-        paths: &spack_paths
-          - ".gitlab-ci.yml"
-          - ".gitlab/**/*"
-          - "CMakeLists.txt"
-          - "cmake/**/*"
-          - "packaging/spack/**/*"
-          - "tests/**/*"
-    - if: '$CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH'
-      changes:
-        compare_to: *compare_to_ref
-        paths: *spack_paths
-
-.core-build-rules:
-  rules:
-    # For default-branch push pipelines, rules:changes compares against the
-    # previous commit on the branch. Non-default branches compare to develop.
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-      changes:
-        paths: &core_build_paths
-          - ".gitlab-ci.yml"
-          - ".gitlab/**/*"
-          - "CMakeLists.txt"
-          - "cmake/**/*"
-          - "include/**/*"
-          - "scripts/gitlab/**/*"
-          - "src/**/*"
-          - "tests/**/*"
-    - if: '$CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH'
-      changes:
-        compare_to: *compare_to_ref
-        paths: *core_build_paths
-
-.python-rules:
-  rules:
-    # For default-branch push pipelines, rules:changes compares against the
-    # previous commit on the branch. Non-default branches compare to develop.
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-      changes:
-        paths: &python_paths
-          - ".gitlab-ci.yml"
-          - ".gitlab/**/*"
-          - ".coveragerc"
-          - "CMakeLists.txt"
-          - "cmake/**/*"
-          - "include/**/*"
-          - "pyproject.toml"
-          - "python/**/*"
-          - "pytest.ini"
-          - "scripts/gitlab/**/*"
-          - "setup.cfg"
-          - "setup.py"
-          - "src/**/*"
-    - if: '$CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH'
-      changes:
-        compare_to: *compare_to_ref
-        paths: *python_paths
-
 #################################
 #    System Up Check            #
 #################################
@@ -132,47 +71,33 @@ tuolumne-up-check:
   extends: [.machine-check, .pipeline-trigger-rules]
 
 #################################
-#       C/C++ Tests             #
+#    Tioga and Tuolumne         #
+#################################
+# One sub-pipeline per machine runs the C/C++, Python and Spack jobs in a
+# single allocation; .gitlab/path-rules.yml selects the jobs inside it.
+tioga-ci:
+  variables:
+    CI_MACHINE: "tioga"
+  needs: [tioga-up-check]
+  extends: [.machine-ci, .pipeline-trigger-rules]
+
+tuolumne-ci:
+  variables:
+    CI_MACHINE: "tuolumne"
+  needs: [tuolumne-up-check]
+  extends: [.machine-ci, .pipeline-trigger-rules]
+
+#################################
+#           Matrix              #
 #################################
 matrix-build-and-test:
   variables:
     CI_MACHINE: "matrix"
+    JOB_CMD:
+      value: "scripts/gitlab/ci-build-test.sh"
+      expand: false
   needs: [matrix-up-check]
   extends: [.build-and-test, .core-build-rules]
-
-tioga-build-and-test:
-  variables:
-    CI_MACHINE: "tioga"
-  needs: [tioga-up-check]
-  extends: [.build-and-test, .core-build-rules]
-
-tuolumne-build-and-test:
-  variables:
-    CI_MACHINE: "tuolumne"
-  needs: [tuolumne-up-check]
-  extends: [.build-and-test, .core-build-rules]
-
-
-#################################
-#       Python Tests            #
-#################################
-tioga-test-python-cov:
-  variables:
-    CI_MACHINE: "tioga"
-    JOB_CMD:
-      value: "scripts/gitlab/ci-python-test.sh"
-      expand: false
-  needs: [tioga-up-check]
-  extends: [.test-python-cov, .python-rules]
-
-tuolumne-test-python-cov:
-  variables:
-    CI_MACHINE: "tuolumne"
-    JOB_CMD:
-      value: "scripts/gitlab/ci-python-test.sh"
-      expand: false
-  needs: [tuolumne-up-check]
-  extends: [.test-python-cov, .python-rules]
 
 matrix-test-python-cov:
   variables:
@@ -182,33 +107,6 @@ matrix-test-python-cov:
       expand: false
   needs: [matrix-up-check]
   extends: [.test-python-cov, .python-rules]
-
-#################################
-#       Spack Tests             #
-#################################
-tioga-test-spack:
-  variables:
-    CI_MACHINE: "tioga"
-    JOB_CMD:
-      value: "tests/spack/hip/ci-test-spack.sh"
-      expand: false
-  needs:
-    - job: tioga-up-check
-    - job: tioga-build-and-test
-      optional: true
-  extends: [.test-spack, .spack-rules]
-
-tuolumne-test-spack:
-  variables:
-    CI_MACHINE: "tuolumne"
-    JOB_CMD:
-      value: "tests/spack/hip/ci-test-spack.sh"
-      expand: false
-  needs:
-    - job: tuolumne-up-check
-    - job: tuolumne-build-and-test
-      optional: true
-  extends: [.test-spack, .spack-rules]
 
 matrix-test-spack:
   variables:
