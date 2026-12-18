@@ -136,10 +136,11 @@ meta-only:
     PIPELINE_KIND: ci
   trigger:
     include:
-      - local: '.gitlab/custom-jobs-and-variables.yml'
       - project: 'radiuss/radiuss-shared-ci'
         ref: 'v2025.12.1'
         file: 'pipelines/${CI_MACHINE}.yml'
+      # Included after the RADIUSS pipeline so that its job overrides win.
+      - local: '.gitlab/custom-jobs-and-variables.yml'
       - local: '.gitlab/jobs/${CI_MACHINE}.yml'
     strategy: depend
     forward:

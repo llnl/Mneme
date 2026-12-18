@@ -28,6 +28,9 @@ variables:
 # A Flux shared allocation ends itself after this many seconds without
 # pending or running jobs; see allocate_resources.
   ALLOC_IDLE_SECONDS: "300"
+# Until its first job arrives the allocation waits this long instead, because
+# a work job can spend minutes in its before_script before it submits.
+  ALLOC_FIRST_JOB_SECONDS: "1200"
 
 # Ruby
 # Arguments for top level allocation
@@ -69,7 +72,9 @@ variables:
 # Note: can be set to "OFF" to prevent allocation sharing.
   MATRIX_SHARED_ALLOC: "--gpus=1 --nodes=1 --time=60 --partition=pdebug"
 # Arguments for job level allocation
-  MATRIX_JOB_ALLOC: "--gpus=1 --nodes=1"
+# --overlap lets the job steps share the allocation's GPU and cores, so they
+# run concurrently instead of one after another.
+  MATRIX_JOB_ALLOC: "--gpus=1 --nodes=1 --overlap"
 
 # Tuo
 # Arguments for top level allocation
@@ -115,24 +120,30 @@ variables:
       fi
 
 # Runs on the allocated node as the Flux allocation's initial program, so the
-# allocation ends once no job has been pending or running inside it for
-# $1 seconds. This releases the node when release_resources never runs, for
+# allocation ends once no job has been pending or running inside it for $1
+# seconds ($2 seconds before the first job). This releases the node when release_resources never runs, for
 # example after work jobs are canceled or allocate_resources is retried.
 .alloc-watchdog:
   script:
     - |
       ALLOC_WATCHDOG='
         idle=0
-        while [ "${idle}" -lt "$1" ]; do
+        limit="$2"
+        while [ "${idle}" -lt "${limit}" ]; do
           sleep 30
           if active="$(flux jobs -A -n -f active -o "{id}")"; then
-            if [ -n "${active}" ]; then idle=0; else idle=$((idle + 30)); fi
+            if [ -n "${active}" ]; then
+              idle=0
+              limit="$1"
+            else
+              idle=$((idle + 30))
+            fi
           else
             echo "### Watchdog cannot list jobs; keeping the allocation" >&2
             idle=0
           fi
         done
-        echo "### No jobs for $1 seconds; ending the allocation"
+        echo "### No jobs for ${limit} seconds; ending the allocation"
       '
 
 # Overrides the RADIUSS allocate_resources job. The allocation request is
@@ -158,7 +169,7 @@ allocate_resources:
         *)
           SHARED_ALLOC_VAR="${CI_MACHINE^^}_SHARED_ALLOC"
           flux --parent alloc ${!SHARED_ALLOC_VAR} --job-name=${ALLOC_NAME} --bg \
-            bash -c "${ALLOC_WATCHDOG}" alloc-watchdog "${ALLOC_IDLE_SECONDS}"
+            bash -c "${ALLOC_WATCHDOG}" alloc-watchdog "${ALLOC_IDLE_SECONDS}" "${ALLOC_FIRST_JOB_SECONDS}"
           ;;
       esac
   after_script:
