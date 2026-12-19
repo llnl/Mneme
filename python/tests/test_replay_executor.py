@@ -866,6 +866,16 @@ def test_execute_orchestrates_verification_and_timing_stages(
     assert outcome.last_artifact.ir_module is not ir
 
 
+@pytest.mark.parametrize("factory", [TimingStage, replay_stages.default_stage_chain])
+@pytest.mark.parametrize(
+    "iterations, warmup, message",
+    [(0, 0, "iterations"), (-1, 2, "iterations"), (3, -1, "warmup")],
+)
+def test_invalid_timing_counts_are_rejected_at_construction(factory, iterations, warmup, message):
+    with pytest.raises(ValueError, match=message):
+        factory(iterations=iterations, warmup=warmup)
+
+
 @pytest.mark.parametrize(
     "stages, message",
     [
@@ -1155,3 +1165,67 @@ def test_tuneworker_run_logs_failed_set_ir(monkeypatch, tmp_path):
     assert state.set_called == 1
     assert errors == ["Worker 3 failed to set new IR"]
     assert resp_q.empty()
+
+
+def test_launch_result_live_memory(monkeypatch):
+    import ctypes as ct
+
+    import numpy as np
+
+    from mneme.llvm import ffi
+
+    executor = types.SimpleNamespace(
+        kernel_descr=types.SimpleNamespace(kernel_name="K"),
+        prologue=FakeSnapshot(state="P"),
+        epilogue=FakeSnapshot(state="E"),
+    )
+    monkeypatch.setattr(
+        replay_stages.DeviceModule, "from_MemBuffer", lambda mb: FakeDeviceModule()
+    )
+    experiment = replay_stages.ReplayExperiment(
+        executor, replay_stages.ExperimentConfiguration(), FakeModule()
+    )
+    artifact = BuildArtifact(FakeModule(), FakeMemBuffer(), BuildStats())
+    name = ct.create_string_buffer(b"flux")
+    shape = (ct.c_uint64 * 2)(2, 3)
+    device = np.arange(6, dtype=np.float32).reshape(2, 3)
+
+    def describe(state, views, count):
+        assert state == "P"
+        if count:
+            view = views[0]
+            view.name, view.name_size = ct.addressof(name), 4
+            view.shape, view.rank = shape, 2
+            view.address, view.offset, view.dtype = 0x1008, 8, b"float32"
+        return 1
+
+    def copy(state, base, offset, dest, size):
+        assert (state, base, offset, size) == ("P", 0x1000, 8, device.nbytes)
+        ct.memmove(dest, device.ctypes.data, size)
+        return True
+
+    monkeypatch.setitem(ffi.lib._fntab, "MnemePy_replayArrays", describe)
+    monkeypatch.setitem(ffi.lib._fntab, "MnemePy_copyReplayArray", copy)
+    with experiment.load(artifact) as kernel:
+        with pytest.raises(ValueError):
+            kernel.launch(0)
+        result = kernel.launch(1)
+        assert list(result.memory) == ["flux"]
+        with pytest.raises(KeyError):
+            result.memory["missing"]
+        first = result.memory["flux"]
+        assert first.dtype == device.dtype
+        assert not first.flags.writeable
+        latest = kernel.launch(1)
+        device.fill(7)
+        np.testing.assert_array_equal(result.memory["flux"], device)
+        np.testing.assert_array_equal(latest.memory["flux"], device)
+        unread = kernel.launch(1)
+
+    np.testing.assert_array_equal(result.memory["flux"], device)
+    executor.prologue._state = None
+    with pytest.raises(RuntimeError, match="closed"):
+        result.memory["flux"]
+    with pytest.raises(RuntimeError, match="closed"):
+        unread.memory["flux"]
+    np.testing.assert_array_equal(first, np.arange(6).reshape(2, 3))

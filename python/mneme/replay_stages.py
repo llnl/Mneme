@@ -25,6 +25,7 @@ StageChain, default_stage_chain:
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Dict, Iterator, Optional, Tuple
 
 from mneme import tracing
@@ -45,6 +46,7 @@ from mneme.profile import GpuKernelTimer, init_profiler
 
 if TYPE_CHECKING:
     from mneme.replay_executor import BaseExecutor
+    from mneme.snapshot_arrays import ReplayArrays
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,21 @@ class BuildArtifact:
     stats: BuildStats
 
 
+class LaunchResult:
+    """Access live replay memory for the lifetime of the open executor."""
+
+    def __init__(self, prologue):
+        self._prologue = prologue
+        self._state = prologue._state
+
+    @cached_property
+    def memory(self) -> "ReplayArrays":
+        """Each lookup copies the current contents, including later launches."""
+        from .snapshot_arrays import ReplayArrays
+
+        return ReplayArrays(self._prologue, self._state)
+
+
 class LoadedKernel:
     """A kernel loaded on the device, ready to replay against the recorded state."""
 
@@ -115,8 +132,10 @@ class LoadedKernel:
         self._prologue = prologue
         self._epilogue = epilogue
 
-    def launch(self, launches: int) -> None:
-        """Restore the recorded prologue and launch the kernel, ``launches`` times."""
+    def launch(self, launches: int) -> LaunchResult:
+        """Restore and launch repeatedly, then return a handle to live memory."""
+        if launches < 1:
+            raise ValueError("Expected at least one launch")
         self._function.profile(
             self._config.grid,
             self._config.block,
@@ -125,6 +144,7 @@ class LoadedKernel:
             self._config.shared_mem,
             launches,
         )
+        return LaunchResult(self._prologue)
 
     @property
     def reg_usage(self) -> int:
@@ -200,6 +220,11 @@ class ReplayExperiment:
         self.root_ir = root_ir
         self._cache = BuildCache(executor, config, root_ir)
         self.most_recent_artifact: Optional[BuildArtifact] = None
+
+    @property
+    def recording(self):
+        """The recorded kernel instance used as the replay reference."""
+        return self.executor.kernel_descr
 
     @property
     def kernel_name(self) -> str:
@@ -323,6 +348,12 @@ class TimingStage(ReplayStage):
 
     iterations: int = 3
     warmup: int = 2
+
+    def __post_init__(self):
+        if self.iterations < 1:
+            raise ValueError("iterations must be a positive integer")
+        if self.warmup < 0:
+            raise ValueError("warmup must be a non-negative integer")
 
     def prepare_process(self) -> None:
         init_profiler()
