@@ -7,9 +7,10 @@ ml load clang/${MNEME_CI_LLVM_VERSION}
 
 # Install spack.
 export SPACK_DISABLE_LOCAL_CONFIG=true
-export SPACK_USER_CACHE_PATH=/tmp/spack-${CI_JOB_ID}/user_cache
 git clone --quiet --depth=2 https://github.com/spack/spack.git /tmp/spack-${CI_JOB_ID}
 source /tmp/spack-${CI_JOB_ID}/share/spack/setup-env.sh
+export CCACHE_DIR="$SPACK_ROOT/ccache"
+spack isolate --self
 
 # Create environment.
 spack env create -d /tmp/mneme-spack-env-${CI_JOB_ID}
@@ -60,7 +61,6 @@ spack concretize -f
 spack install -v
 
 # Cleanup.
-rm -rf ${SPACK_USER_CACHE_PATH}
 rm -rf /tmp/mneme-spack-env-${CI_JOB_ID}
 rm -rf /tmp/spack-${CI_JOB_ID}
 rm -rf ${PROTEUS_SRC}

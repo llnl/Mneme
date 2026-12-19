@@ -25,6 +25,7 @@ else
 fi
 
 temp_dir=$(mktemp -d)
+export CCACHE_DIR="$temp_dir/ccache"
 echo "Temporary directory created at: $temp_dir"
 host=$(hostname)
 host=${host//[0-9]/}
