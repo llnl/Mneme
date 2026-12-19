@@ -9,6 +9,7 @@ ml load clang/${MNEME_CI_LLVM_VERSION}
 export SPACK_DISABLE_LOCAL_CONFIG=true
 git clone --quiet --depth=2 https://github.com/spack/spack.git /tmp/spack-${CI_JOB_ID}
 source /tmp/spack-${CI_JOB_ID}/share/spack/setup-env.sh
+export CCACHE_DIR="$SPACK_ROOT/ccache"
 spack isolate --self
 
 # Create environment.

@@ -38,6 +38,7 @@ fi
 log "CI JOB ID IS ${CI_JOB_ID}"
 
 test_dir="$(mktemp -d)"
+export CCACHE_DIR="$test_dir/ccache"
 mkdir -p ${test_dir}
 
 # Make a copy of src to local FS to accelerate building etc. 
