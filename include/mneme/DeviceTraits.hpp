@@ -220,6 +220,7 @@ template <> struct DeviceTraits<DeviceVendors::HIP> {
     auto Result =
         hipModuleGetGlobal(&DevPtr, &Size, HipModule, GlobalName.c_str());
     if (Result == hipErrorNotFound) {
+      clearLastError();
       LOG_DEBUG("Skipping global variable '{}' not found in device module",
                 GlobalName);
       return std::make_pair(nullptr, 0);
