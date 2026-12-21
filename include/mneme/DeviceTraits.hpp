@@ -220,8 +220,8 @@ template <> struct DeviceTraits<DeviceVendors::HIP> {
     auto Result =
         hipModuleGetGlobal(&DevPtr, &Size, HipModule, GlobalName.c_str());
     if (Result == hipErrorNotFound) {
-      LOG_WARN("Skipping global variable '{}' not found in device module",
-               GlobalName);
+      LOG_DEBUG("Skipping global variable '{}' not found in device module",
+                GlobalName);
       return std::make_pair(nullptr, 0);
     }
     if (Result != hipSuccess)
@@ -668,8 +668,8 @@ template <> struct DeviceTraits<DeviceVendors::CUDA> {
     auto Result =
         cuModuleGetGlobal(&DevPtr, &Size, cudaModule, GlobalName.c_str());
     if (Result == CUDA_ERROR_NOT_FOUND) {
-      LOG_WARN("Skipping global variable '{}' not found in device module",
-               GlobalName);
+      LOG_DEBUG("Skipping global variable '{}' not found in device module",
+                GlobalName);
       return std::make_pair(nullptr, 0);
     }
     if (Result != CUDA_SUCCESS) {

@@ -121,9 +121,9 @@ public:
       if (!LoadedAddr)
         continue;
       if (GV.DevAddr != LoadedAddr)
-        LOG_WARN("Global : {} was loaded on different addresses Record:{} vs "
-                 "Replay:{}",
-                 Name, GV.DevAddr, LoadedAddr);
+        LOG_DEBUG("Global {} has different device addresses at record time ({}) "
+                  "and replay time ({})",
+                  Name, GV.DevAddr, LoadedAddr);
 
       if (GV.VarSize != LoadedSize)
         LOG_FATAL("Global {} has a different size between record and replay: "
