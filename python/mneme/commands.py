@@ -29,8 +29,6 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-import yaml
-
 from mneme.llvm import utils
 from mneme.mneme_logging import logger
 from mneme.mneme_types import ExperimentConfiguration, dim3
@@ -221,6 +219,8 @@ def _load_recording_filter(path, parser):
     """ Convert YAML to JSON.
         The Mneme rt validates, so we don't do it here. 
     """
+    import yaml
+
     try:
         with open(path) as stream:
             document = yaml.safe_load(stream)

@@ -1,7 +1,6 @@
 import ctypes
-import importlib.resources as _impres
-import sys
 import threading
+from pathlib import Path
 
 from .common import _decode_string, _is_shutting_down
 from .utils import get_mneme_core_library_name
@@ -152,33 +151,11 @@ class _lib_fn_wrapper(object):
             return self._cfn(*args, **kwargs)
 
 
-def _importlib_resources_path_repl(package, resource):
-    """Replacement implementation of `import.resources.path` to avoid
-    deprecation warning following code at importlib_resources/_legacy.py
-    as suggested by https://importlib-resources.readthedocs.io/en/latest/using.html#migrating-from-legacy
-
-    Notes on differences from importlib.resources implementation:
-
-    The `_common.normalize_path(resource)` call is skipped because it is an
-    internal API and it is unnecessary for the use here. What it does is
-    ensuring `resource` is a str and that it does not contain path separators.
-    """  # noqa E501
-    return _impres.as_file(_impres.files(package) / resource)
-
-
-_importlib_resources_path = (
-    _importlib_resources_path_repl if sys.version_info[:2] >= (3, 9) else _impres.path
-)
-
-
 def load_library_so(lib_name):
-    pkgname = ".".join(__name__.split(".")[0:-1])
+    # An absolute lib_name is used as is; a relative one is resolved against
+    # this package's directory.
     try:
-        _lib_handle = _importlib_resources_path(pkgname, lib_name)
-        lib = ctypes.CDLL(str(_lib_handle.__enter__()))
-        # on windows file handles to the dll file remain open after
-        # loading, therefore we can not exit the context manager
-        # which might delete the file
+        lib = ctypes.CDLL(str(Path(__file__).parent / lib_name))
     except OSError as e:
         msg = f"""Could not find/load shared object file: {lib_name}
         Error was: {e}"""
