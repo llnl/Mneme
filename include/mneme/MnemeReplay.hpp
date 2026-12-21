@@ -52,10 +52,12 @@ protected:
 
   void copyGlobals() {
     for (auto &[GVName, GVI] : GlobalVars) {
+      if (!GVI.ReplayAddr)
+        continue;
       LOG_DEBUG("Copying data of variable {} to device addr {} and of size {}",
-                GVName, GVI.DevAddr, GVI.VarSize);
+                GVName, GVI.ReplayAddr, GVI.VarSize);
       auto CEC = MnemeDeviceRT::DeviceErrorCheck(
-          MnemeDeviceRT::DeviceCopy(GVI.DevAddr, GVI.HostAddr, GVI.VarSize,
+          MnemeDeviceRT::DeviceCopy(GVI.ReplayAddr, GVI.HostAddr, GVI.VarSize,
                                     MnemeDeviceRT::MemcpyHostToDeviceKind()));
       if (CEC)
         LOG_FATAL("Could not copy global " + GVName +
@@ -110,39 +112,28 @@ public:
   uint64_t getNumArgs() const { return KInfo->getNumArgs(); }
 
   void initializeGlobals(DeviceModule_t VendorMod) {
-    LOG_INFO("Initializing {} Globals", GlobalVars.size());
-    for (auto It = GlobalVars.begin(); It != GlobalVars.end();) {
-      auto &KV = *It;
+    size_t Loaded = 0;
+    for (auto &[Name, GV] : GlobalVars) {
       auto [LoadedAddr, LoadedSize] =
-          DeviceTraits<VendorTypes>::getGlobalAddrFromModule(VendorMod,
-                                                             KV.first);
-      if (!LoadedAddr) {
-        It = GlobalVars.erase(It);
+          MnemeDeviceRT::getGlobalAddrFromModule(VendorMod, Name);
+      // A later build using this same prologue may retain the symbol.
+      GV.ReplayAddr = LoadedAddr;
+      if (!LoadedAddr)
         continue;
-      }
-      if (KV.second.DevAddr != LoadedAddr) {
+      if (GV.DevAddr != LoadedAddr)
         LOG_WARN("Global : {} was loaded on different addresses Record:{} vs "
                  "Replay:{}",
-                 KV.first, KV.second.DevAddr, LoadedAddr);
-        KV.second.DevAddr = LoadedAddr;
-      }
+                 Name, GV.DevAddr, LoadedAddr);
 
-      if (KV.second.VarSize != LoadedSize)
-        LOG_FATAL("Global :" + KV.first +
-                  "has a different size between record and replay\n" +
-                  "Record Size:" + std::to_string(KV.second.VarSize) +
-                  "\nReplay Size:" + std::to_string(LoadedSize));
-
-      auto EC = DeviceTraits<VendorTypes>::DeviceErrorCheck(
-          DeviceTraits<VendorTypes>::DeviceCopy(
-              KV.second.DevAddr, KV.second.HostAddr, KV.second.VarSize,
-              DeviceTraits<VendorTypes>::MemcpyHostToDeviceKind()));
-      if (EC)
-        LOG_FATAL("Copying Global :" + KV.first +
-                  " from host to device raised error\nEC: " + EC.value());
-      LOG_INFO("Successfully loaded global variable: {}", KV.first);
-      ++It;
+      if (GV.VarSize != LoadedSize)
+        LOG_FATAL("Global {} has a different size between record and replay: "
+                  "record {}, replay {}",
+                  Name, GV.VarSize, LoadedSize);
+      ++Loaded;
     }
+    copyGlobals();
+    LOG_INFO("Initialized {} globals, skipped {}", Loaded,
+             GlobalVars.size() - Loaded);
   }
 };
 
@@ -310,6 +301,8 @@ private:
     // Global variables: only the prologue's globals are device-resident; the
     // epilogue never loads globals.
     for (auto &[GVName, ProGV] : Prologue.getGlobalVars()) {
+      if (GlobalsOnDevice && !ProGV.ReplayAddr)
+        continue;
       auto It = this->GlobalVars.find(GVName);
       if (It == this->GlobalVars.end()) {
         LOG_WARN("comparing with global var {} that exists only on one of the "
@@ -329,7 +322,7 @@ private:
       std::unique_ptr<uint8_t[]> ProData(new uint8_t[ProGV.VarSize]);
       auto CEC = DeviceTraits<VendorTypes>::DeviceErrorCheck(
           DeviceTraits<VendorTypes>::DeviceCopy(
-              ProData.get(), ProGV.DevAddr, ProGV.VarSize,
+              ProData.get(), ProGV.ReplayAddr, ProGV.VarSize,
               DeviceTraits<VendorTypes>::MemcpyDeviceToHostKind()));
       if (CEC)
         LOG_FATAL("Could not copy global from device EC: " + CEC.value() +
