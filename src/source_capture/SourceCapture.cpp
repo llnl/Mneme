@@ -171,9 +171,10 @@ public:
       return llvm::PreservedAnalyses::all();
     }
 
-    // Keep a single binary-safe MDString per translation unit. A zlib stream
-    // cannot start with '{', so readers can also recognize plain JSON from
-    // older recordings and builds without zlib.
+    // Store either plain JSON or zlib-compressed JSON in !mneme.source.
+    // Our JSON always starts with '{', which can never start a zlib stream.
+    // Readers can parse the JSON directly if they see '{' as the first byte.
+    // Otherwise, they must decompress the payload before parsing it.
     llvm::SmallVector<uint8_t> Compressed;
     llvm::StringRef Payload = Manifest;
     if (llvm::compression::zlib::isAvailable()) {
