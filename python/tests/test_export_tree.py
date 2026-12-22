@@ -7,7 +7,7 @@ import pytest
 from mneme.cli import main
 from mneme.llvm.module import parse_assembly
 from mneme.recorded_execution import RecordedExecution
-from mneme.source_manifest import decode_manifest, export_tree
+from mneme.source_manifest import decode_manifest, export_recordings
 
 
 @pytest.fixture
@@ -42,34 +42,35 @@ def manifest(tmp_path):
     }
 
 
-def recording(tmp_path, payload):
+def recording(tmp_path, payload, key="1"):
     modules = []
     for name, data in [("other", b"unrelated"), ("k", payload)]:
         escaped = "".join(f"\\{byte:02X}" for byte in data)
         ir = f'define void @{name}() !mneme.source !0 {{ ret void }}\n!0 = !{{!"{escaped}"}}'
-        path = tmp_path / f"{name}.bc"
+        path = tmp_path / f"{key}-{name}.bc"
         with parse_assembly(ir) as module:
             module.to_bitcode(str(path))
         modules.append(str(path))
-    return RecordedExecution("1", "k", "k", modules, [], [], {})
+    return RecordedExecution(key, "k", "k", modules, [], [], {})
 
 
 @pytest.mark.parametrize("compressed", [True, False])
 def test_export_tree(tmp_path, manifest, compressed):
     payload = json.dumps(manifest).encode()
     record = recording(tmp_path, zlib.compress(payload) if compressed else payload)
-    db = tmp_path / "recording.json"
+    db = tmp_path / "1.json"
     record.to_json(str(db))
     output = tmp_path / "export"
-    args = ["export-tree", str(db), "-o", str(output)]
+    args = ["export-tree", str(tmp_path), "-o", str(output)]
+    (tmp_path / "project/probe.h").write_bytes(b"updated after recording")
     assert main(args) == 0
-    assert json.loads((output / "manifest.json").read_text()) == manifest
+    assert json.loads((output / "manifests/1.json").read_text()) == manifest
     root = output / "files" / tmp_path.relative_to(tmp_path.anchor)
     assert (root / "a.h").read_bytes() == b"header"
     assert (root / "project/t.hip").read_bytes() == (
         tmp_path / "project/t.hip"
     ).read_bytes()
-    assert (root / "project/probe.h").read_bytes() == b""
+    assert (root / "project/probe.h").read_bytes() == b"updated after recording"
     (root / "a.h").write_text("edited")
     assert main(args) == 1
     assert (root / "a.h").read_text() == "edited"
@@ -81,13 +82,14 @@ def test_export_tree(tmp_path, manifest, compressed):
     "data, error", [(b"short", "size"), (b"edited", "SHA-256"), (None, "Missing")]
 )
 def test_changed_sources(tmp_path, manifest, data, error):
+    write_record(tmp_path, "1", manifest)
     if data is None:
         (tmp_path / "project/probe.h").unlink()
     else:
         (tmp_path / "a.h").write_bytes(data)
     output = tmp_path / "export"
     with pytest.raises(ValueError, match=error):
-        export_tree(manifest, output)
+        export_recordings(tmp_path, output)
     assert not output.exists()
 
 
@@ -95,9 +97,9 @@ def test_missing_manifest(tmp_path, capsys):
     record = recording(tmp_path, b"unused")
     record.kernel_name = "missing"
     assert record.source_manifest() is None
-    db = tmp_path / "recording.json"
+    db = tmp_path / "1.json"
     record.to_json(str(db))
-    assert main(["export-tree", str(db), "-o", str(tmp_path / "out")]) == 1
+    assert main(["export-tree", str(tmp_path)]) == 1
     assert "CAPTURE_SOURCE" in capsys.readouterr().err
 
 
@@ -119,9 +121,46 @@ def test_malformed_metadata():
             module.source_manifest_bytes("k")
 
 
-def test_conflicting_paths(tmp_path, manifest):
-    manifest["files"].append({"path": "./t.hip"})
-    output = tmp_path / "export"
-    with pytest.raises(FileExistsError):
-        export_tree(manifest, output)
-    assert not output.exists()
+def write_record(tmp_path, key, manifest):
+    record = recording(tmp_path, json.dumps(manifest).encode(), key)
+    record.to_json(str(tmp_path / f"{key}.json"))
+
+
+def test_shared_tree(tmp_path, manifest):
+    write_record(tmp_path, "1", manifest)
+    manifest["files"][1]["path"] = str(tmp_path / "a.h")
+    write_record(tmp_path, "2", manifest)
+    (tmp_path / "config.json").write_text("{}")
+    assert main(["export-tree", str(tmp_path)]) == 0
+    output = tmp_path / "sources"
+    assert sorted(p.name for p in (output / "manifests").iterdir()) == ["1.json", "2.json"]
+    assert json.loads((output / "manifests/2.json").read_text()) == manifest
+    assert sorted(p.name for p in (output / "files").rglob("*") if p.is_file()) == [
+        "a.h", "probe.h", "t.hip"
+    ]
+
+
+@pytest.mark.parametrize("loaded,probe", [("1", "2"), ("2", "1")])
+def test_probe_cannot_mask_change(tmp_path, manifest, loaded, probe, capsys):
+    write_record(tmp_path, loaded, manifest)
+    manifest["files"][1] = {"path": "../a.h"}
+    write_record(tmp_path, probe, manifest)
+    (tmp_path / "a.h").write_bytes(b"edited")
+    assert main(["export-tree", str(tmp_path)]) == 1
+    assert "SHA-256 mismatch" in capsys.readouterr().err
+    assert not (tmp_path / "sources").exists()
+
+
+def test_conflicting_digests(tmp_path, manifest, capsys):
+    write_record(tmp_path, "1", manifest)
+    manifest["files"][1]["sha256"] = "0" * 64
+    write_record(tmp_path, "2", manifest)
+    assert main(["export-tree", str(tmp_path)]) == 1
+    assert "Conflicting source digests" in capsys.readouterr().err
+    assert not (tmp_path / "sources").exists()
+
+
+def test_no_recordings(tmp_path, capsys):
+    assert main(["export-tree", str(tmp_path)]) == 1
+    assert "No recording databases" in capsys.readouterr().err
+    assert not (tmp_path / "sources").exists()

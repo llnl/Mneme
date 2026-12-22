@@ -70,7 +70,9 @@ def main(argv=None):
     )
 
     ExportTree.set_cli_args(
-        subparsers.add_parser("export-tree", help="Export a recorded kernel's source tree")
+        subparsers.add_parser(
+            "export-tree", help="Export sources for all kernels in a recording directory"
+        )
     )
     Replay.set_cli_args(p_exec)
     Clean.set_cli_args(p_clean)

@@ -61,34 +61,72 @@ def decode_manifest(payload: bytes) -> dict:
     return manifest
 
 
-def export_tree(manifest: dict, output: Path) -> None:
-    """Export into a fresh directory and remove incomplete results on failure."""
+def _collect_files(files, manifest):
     cwd = Path(manifest["cwd"])
+    for entry in manifest["files"]:
+        source = cwd / entry["path"]
+        # Preserve the compiler's spelling through symlinks on read.
+        absolute = Path(os.path.normpath(source))
+        relative = absolute.relative_to(absolute.anchor)
+        if relative in files:
+            previous, prior = files[relative]
+            if previous != source and not previous.samefile(source):
+                raise ValueError(f"Conflicting source paths: {previous} and {source}")
+            # A loaded file takes precedence over a path-only probe in either order.
+            if "size" not in entry:
+                continue
+            if "size" in prior:
+                if any(entry[k] != prior[k] for k in ("size", "sha256")):
+                    raise ValueError(f"Conflicting source digests for {source}")
+                continue
+        files[relative] = source, entry
+
+
+def export_recordings(directory: Path, output: Path) -> None:
+    """Export a shared reference tree and one manifest per kernel."""
+    # RecordedExecution also imports decode_manifest from this module.
+    from .recorded_execution import RecordedExecution
+
+    if not directory.is_dir():
+        raise ValueError(f"Expected a recording directory: {directory}")
+    databases = sorted(
+        path
+        for path in directory.glob("*.json")
+        if path.stem.isdecimal() and path.is_file()
+    )
+    if not databases:
+        raise ValueError(f"No recording databases found in {directory}")
+
     output.mkdir(mode=0o700, parents=True)
     try:
-        for entry in manifest["files"]:
-            source = cwd / entry["path"]
+        manifests = output / "manifests"
+        manifests.mkdir()
+        files = {}
+        for db in databases:
+            recording = RecordedExecution.from_json(str(db))
+            manifest = recording.source_manifest()
+            if manifest is None:
+                raise ValueError(
+                    f"No source manifest in {db}. Rebuild with CAPTURE_SOURCE and record again."
+                )
+            _collect_files(files, manifest)
+            (manifests / db.name).write_text(
+                json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+            )
+
+        for relative, (source, entry) in files.items():
             if not source.is_file():
                 raise ValueError(f"Missing source file: {source}")
-            # Preserve the compiler's spelling through symlinks on read. Normalize
-            # '..' and strip the root only when deriving the destination.
-            absolute = Path(os.path.normpath(source))
-            target = output / "files" / absolute.relative_to(absolute.anchor)
+            target = output / "files" / relative
+            data = source.read_bytes()
             if "size" in entry:
-                data = source.read_bytes()
                 if len(data) != entry["size"]:
                     raise ValueError(f"Source size mismatch: {source}")
                 if hashlib.sha256(data).hexdigest() != entry["sha256"]:
                     raise ValueError(f"Source SHA-256 mismatch: {source}")
-            else:
-                # Only existence was observed, e.g. through __has_include.
-                data = b""
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as stream:
                 stream.write(data)
-        (output / "manifest.json").write_text(
-            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-        )
     except BaseException:
         shutil.rmtree(output)
         raise
