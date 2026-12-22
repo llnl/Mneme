@@ -85,4 +85,27 @@ MnemePy_copyReplayArray(MnemeDeviceMemStateRef State, uintptr_t Base,
                                      DeviceVendorTraits::MemcpyDeviceToHostKind()));
   return !Error;
 }
+
+// Transfer the input that reset() copies to the launch address, independently
+// of the live output and the recorded epilogue.
+API_EXPORT(bool)
+MnemePy_transferReplayInput(MnemeDeviceMemStateRef State, uintptr_t Base,
+                            uint64_t Offset, void *Host, size_t Bytes,
+                            bool Write) {
+  if (!State->asPrologue())
+    return false;
+  const auto &Memory = State->getDeviceMemory();
+  auto It = Memory.find(reinterpret_cast<void *>(Base));
+  if (It == Memory.end() || Offset > It->second.getSize() ||
+      Bytes > It->second.getSize() - Offset)
+    return false;
+  auto *Input = static_cast<uint8_t *>(It->second.getDeviceData()) + Offset;
+  auto Error = Write ? DeviceVendorTraits::DeviceCopy(
+                           Input, Host, Bytes,
+                           DeviceVendorTraits::MemcpyHostToDeviceKind())
+                     : DeviceVendorTraits::DeviceCopy(
+                           Host, Input, Bytes,
+                           DeviceVendorTraits::MemcpyDeviceToHostKind());
+  return !DeviceVendorTraits::DeviceErrorCheck(Error);
+}
 }

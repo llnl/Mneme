@@ -207,3 +207,38 @@ class ReplayArrays(_NamedArrays):
             raise RuntimeError(f"Could not copy replay output {name!r} from device")
         result.flags.writeable = False
         return result
+
+
+ffi.lib.MnemePy_transferReplayInput.argtypes = [
+    MnemeRecordStateRef, ct.c_size_t, ct.c_uint64, ct.c_void_p, ct.c_size_t, ct.c_bool,
+]
+ffi.lib.MnemePy_transferReplayInput.restype = ct.c_bool
+
+
+class ReplayInputs(ReplayArrays):
+    """Named inputs restored before each launch of the open executor.
+
+    Reads return independent NumPy copies. Assign a whole array to persist
+    edits until the executor closes. Recording files are never modified.
+    """
+
+    def _transfer(self, info, array, write):
+        if not ffi.lib.MnemePy_transferReplayInput(
+            self._state, info.address - info.offset, info.offset,
+            array.ctypes.data, info.nbytes, write,
+        ):
+            raise RuntimeError(f"Could not transfer replay input {info.name!r}")
+
+    def __getitem__(self, name):
+        info = self.metadata(name)
+        result = np.empty(info.shape, dtype=info.dtype)
+        self._transfer(info, result, False)
+        return result
+
+    def __setitem__(self, name, value):
+        info = self.metadata(name)
+        if not isinstance(value, np.ndarray) or value.dtype != info.dtype:
+            raise TypeError(f"{name} requires a NumPy array of dtype {info.dtype}")
+        if value.shape != info.shape:
+            raise ValueError(f"{name} requires shape {info.shape}, got {value.shape}")
+        self._transfer(info, np.ascontiguousarray(value), True)

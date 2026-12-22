@@ -236,3 +236,22 @@ A later launch overwrites that memory, even for earlier results.
 To keep a value, read it before launching again.
 Each lookup copies only the requested array into a read-only NumPy array
 that remains valid after the executor closes.
+
+### Assigning replay inputs
+
+Use `kernel.inputs` inside the loaded kernel context to change a named input
+before launch. Reads return independent NumPy copies. Assign the array back
+to update the input that Mneme restores on each subsequent launch.
+
+```python
+with experiment.load(artifact) as kernel:
+    flux = kernel.inputs["flux"]
+    flux.fill(0)
+    kernel.inputs["flux"] = flux
+    output = kernel.launch(1).memory["flux"]
+```
+
+The array must match the recorded shape and dtype. Assignments persist for
+the open executor, including across stages. They leave live outputs, recorded
+files and the reference epilogue unchanged. Reopen the executor to start
+with pristine inputs.

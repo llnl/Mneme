@@ -171,6 +171,7 @@ def test_record_annotations_complex_cases(build_annotation_test_program, tmp_pat
 
 def test_replay_outputs_read_live_device_memory(build_annotation_test_program, tmp_path):
     import numpy as np
+    import pytest
 
     from mneme.mneme_types import ExperimentConfiguration, dim3
     from mneme.replay_executor import BaseExecutor
@@ -196,6 +197,24 @@ def test_replay_outputs_read_live_device_memory(build_annotation_test_program, t
         with experiment.load(artifact) as kernel:
             result = kernel.launch(1)
             actual = result.memory[name]
+            inputs = kernel.inputs
+            np.testing.assert_array_equal(inputs[name], initial)
+            with pytest.raises(ValueError):
+                inputs[name] = initial[:-1]
+            with pytest.raises(TypeError):
+                inputs[name] = initial.astype(np.float32)
+            replacement = np.full((initial.size, 2), 37, dtype=initial.dtype)[:, 0]
+            inputs[name] = replacement
+            np.testing.assert_array_equal(inputs[name], replacement)
+            np.testing.assert_array_equal(result.memory[name], actual)
+            for _ in range(2):
+                output = kernel.launch(1).memory[name]
+                np.testing.assert_array_equal(output[config.block.x:], replacement[config.block.x:])
+            np.testing.assert_array_equal(recording.prologue[name], initial)
+            np.testing.assert_array_equal(recording.epilogue[name], expected)
+
+    with pytest.raises(RuntimeError, match="closed"):
+        inputs[name] = initial
 
     count = config.block.x
     assert np.any(expected[count:] != initial[count:])

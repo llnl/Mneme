@@ -46,7 +46,7 @@ from mneme.profile import GpuKernelTimer, init_profiler
 
 if TYPE_CHECKING:
     from mneme.replay_executor import BaseExecutor
-    from mneme.snapshot_arrays import ReplayArrays
+    from mneme.snapshot_arrays import ReplayArrays, ReplayInputs
 
 
 @dataclass(frozen=True)
@@ -131,6 +131,13 @@ class LoadedKernel:
         self._config = config
         self._prologue = prologue
         self._epilogue = epilogue
+
+    @cached_property
+    def inputs(self) -> "ReplayInputs":
+        """Read or assign named NumPy inputs restored on subsequent launches."""
+        from .snapshot_arrays import ReplayInputs
+
+        return ReplayInputs(self._prologue, self._prologue._state)
 
     def launch(self, launches: int) -> LaunchResult:
         """Restore and launch repeatedly, then return a handle to live memory."""
