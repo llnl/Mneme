@@ -49,7 +49,8 @@ class Mneme(CMakePackage, CudaPackage, ROCmPackage, PythonExtension):
     requires("%[virtuals=c,cxx] llvm-amdgpu", when="+rocm")
     requires("%[virtuals=c,cxx] llvm", when="+cuda")
 
-    depends_on("cuda@12:", when="+cuda")
+    # CUDA 13 requires LLVM 22, which the Proteus recipe does not allow yet.
+    depends_on("cuda@12", when="+cuda")
     depends_on("hip@6.2:", when="+rocm")
     depends_on("proteus@main+impl_headers+shared")
     depends_on("proteus+cuda", when="+cuda")

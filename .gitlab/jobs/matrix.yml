@@ -58,7 +58,11 @@ variables:
   parallel:
     matrix:
       - MNEME_CI_ENABLE_LOGGER: ["on", "off"]
+        MNEME_CI_CUDA_VERSION: ["12.2.2"]
         MNEME_CI_LLVM_VERSION: ["19.1.7", "20.1.8", "22.1.0"]
+      - MNEME_CI_ENABLE_LOGGER: ["on", "off"]
+        MNEME_CI_CUDA_VERSION: ["13.1.1"]
+        MNEME_CI_LLVM_VERSION: ["22.1.0"]
 
 build-and-test-matrix:
   extends: [.base-job, .build-variants]

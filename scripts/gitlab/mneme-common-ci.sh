@@ -22,7 +22,7 @@ setup_conda_env(){
     conda create -y -p "${CONDA_ENV_DIR}" --override-channels -c conda-forge \
       python=${PYTHON_VERSION} clang=${LLVM_VERSION} clangxx=${LLVM_VERSION} \
       clangdev=${LLVM_VERSION} llvmdev=${LLVM_VERSION} lit=${LLVM_VERSION} \
-      gcc=12 gxx=12
+      gcc=12 gxx=12 cmake=3.31.8
   else
     source "${MINIFORGE_DIR}/etc/profile.d/conda.sh"
   fi
