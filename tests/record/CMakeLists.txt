@@ -176,3 +176,10 @@ add_test(NAME test_source_capture
           ${LLVM_INSTALL_DIR}/bin/llvm-dis $<TARGET_FILE:record>
           $<TARGET_FILE:test_source_file> $<TARGET_FILE:test_source_capture>)
 set_tests_properties(test_source_capture PROPERTIES LABELS "MnemeRecord::Link")
+
+if(MNEME_ENABLE_HIP)
+  add_test(NAME test_source_capture_compiler
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_source_compiler.py
+            ${CMAKE_HIP_COMPILER} $<TARGET_FILE:MnemeSourceCapture>)
+  set_tests_properties(test_source_capture_compiler PROPERTIES LABELS "MnemeRecord::Link")
+endif()

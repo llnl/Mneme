@@ -35,8 +35,8 @@ def check_manifest(manifest):
     source = Path(__file__).resolve().with_name("test_source_file.cpp")
     cwd = Path(manifest["cwd"])
     assert cwd.is_absolute()
-    assert (cwd / manifest["main"]).resolve() == source
-    assert manifest["version"] == 1
+    assert (cwd / manifest["main_file"]).resolve() == source
+    assert manifest["manifest_version"] == 1
     assert manifest["compiler"]
     assert manifest["cc1"][0] == "-cc1"
     assert manifest["triple"] in manifest["cc1"]

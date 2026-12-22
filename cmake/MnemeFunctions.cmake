@@ -1,5 +1,9 @@
 function(add_mneme target)
     cmake_parse_arguments(MNEME "CAPTURE_SOURCE" "" "" ${ARGN})
+    if(DEFINED MNEME_UNPARSED_ARGUMENTS)
+      message(FATAL_ERROR "Unknown arguments to add_mneme(${target}): ${MNEME_UNPARSED_ARGUMENTS}")
+    endif()
+
     # Link proteus as a shared library for preloading.
     # TODO: Change to static linking and use linker wrapper flags for interposing.
     add_proteus(${target} FORCE_JIT_ANNOTATE_ALL)

@@ -5,6 +5,7 @@
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -51,8 +52,8 @@ public:
       return;
     }
 
-    // SourceManager iterates a pointer-keyed map. Sort by path so allocation
-    // order doesn't affect the hash of the embedded bitcode.
+    // SourceManager's iteration order depends on pointer values. Keying this
+    // map by path keeps the serialized file order independent of allocation order.
     std::map<llvm::StringRef, llvm::json::Object> Files;
     for (auto It = SM.fileinfo_begin(); It != SM.fileinfo_end(); ++It) {
       auto Path = It->first.getName();
@@ -78,18 +79,23 @@ public:
     FM.GetUniqueIDMapping(Known);
     llvm::json::Array KnownOnly;
     for (auto File : Known)
-      if (File && !Files.count(File->getName()))
+      if (File && !SM.hasFileInfo(&File->getFileEntry()))
         KnownOnly.push_back(File->getName());
 
     llvm::json::Array Loaded;
     for (auto &File : Files)
       Loaded.push_back(std::move(File.second));
+
+    // Clang chooses a fresh temporary output path for each device build.
+    // Including it would change the Proteus bitcode hash on every rebuild.
+    CompilerInvocation Invocation(CI.getInvocation());
+    Invocation.getFrontendOpts().OutputFile.clear();
     llvm::json::Array Args;
-    for (auto &Arg : CI.getInvocation().getCC1CommandLine())
+    for (auto &Arg : Invocation.getCC1CommandLine())
       Args.push_back(std::move(Arg));
 
-    llvm::json::Object Source{{"version", 1},
-                              {"main", Main->getName()},
+    llvm::json::Object Source{{"manifest_version", 1},
+                              {"main_file", Main->getName()},
                               {"cwd", *Cwd},
                               {"compiler", getClangFullVersion()},
                               {"triple", CI.getTarget().getTriple().str()},
@@ -127,18 +133,13 @@ FrontendPluginRegistry::Add<SourceAction>
 class SourcePass : public llvm::PassInfoMixin<SourcePass> {
 public:
   llvm::PreservedAnalyses run(llvm::Module &M, llvm::ModuleAnalysisManager &) {
-    if (Manifest.empty())
-      return llvm::PreservedAnalyses::all();
-
-    auto &Context = M.getContext();
-    auto *Source =
-        llvm::MDNode::get(Context, llvm::MDString::get(Context, Manifest));
+    llvm::SmallVector<llvm::Function *> Kernels;
     for (auto &F : M) {
       if (F.isDeclaration())
         continue;
       if (F.getCallingConv() == llvm::CallingConv::AMDGPU_KERNEL ||
           F.getCallingConv() == llvm::CallingConv::PTX_Kernel)
-        F.setMetadata("mneme.source", Source);
+        Kernels.push_back(&F);
     }
 
 #if LLVM_VERSION_MAJOR < 20
@@ -154,10 +155,24 @@ public:
         auto *Kernel = llvm::mdconst::dyn_extract_or_null<llvm::Function>(
             Entry->getOperand(0));
         if (Kernel && !Kernel->isDeclaration())
-          Kernel->setMetadata("mneme.source", Source);
+          Kernels.push_back(Kernel);
       }
     }
 #endif
+    if (Kernels.empty())
+      return llvm::PreservedAnalyses::all();
+
+    auto &Context = M.getContext();
+    if (Manifest.empty()) {
+      Context.emitError("Mneme source capture requires the frontend and LLVM "
+                        "passes to run together. Disable -save-temps.");
+      return llvm::PreservedAnalyses::all();
+    }
+
+    auto *Source =
+        llvm::MDNode::get(Context, llvm::MDString::get(Context, Manifest));
+    for (auto *Kernel : Kernels)
+      Kernel->setMetadata("mneme.source", Source);
     return llvm::PreservedAnalyses::all();
   }
 };
