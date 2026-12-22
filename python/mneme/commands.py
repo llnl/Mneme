@@ -744,6 +744,13 @@ class Replay(BaseExecutor):
         )
 
         parser.add_argument(
+            "--kernel-timing",
+            choices=["on", "off"],
+            default="on",
+            help="Enable internal GPU timing (default: on); use off with external profilers",
+        )
+
+        parser.add_argument(
             "--iterations",
             "-it",
             required=False,
@@ -774,8 +781,8 @@ class Replay(BaseExecutor):
             "-wu",
             required=False,
             type=int,
-            help="The number of warmup iterations to run before the actual timing runs",
-            default=2,
+            help="The number of warmup iterations to run before the actual timing runs; defaults to zero when --kernel-timing off",
+            default=None,
         )
 
         parser.add_argument(
@@ -812,10 +819,15 @@ class Replay(BaseExecutor):
 
         self.output_ll = kwargs.pop("output_ll", None)
         self.ir = kwargs.pop("ir", None)
+        kernel_timing = kwargs.pop("kernel_timing", "on") == "on"
+        warmup = kwargs.pop("warmup", None)
+        if warmup is None:
+            warmup = 2 if kernel_timing else 0
         kwargs["stage_chain"] = default_stage_chain(
             iterations=kwargs.pop("iterations", 3),
-            warmup=kwargs.pop("warmup", 2),
+            warmup=warmup,
             short_circuit=kwargs.pop("short_circuit", False),
+            kernel_timing=kernel_timing,
         )
 
         super().__init__(*args, **kwargs)

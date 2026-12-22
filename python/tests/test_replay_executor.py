@@ -12,6 +12,7 @@ import pytest
 from mneme import replay_stages
 from mneme.mneme_types import (
     BuildStats,
+    LaunchResult,
     StageOutcome,
     StageStatus,
     TimingResult,
@@ -322,7 +323,9 @@ def test_failed_stage_is_recorded_traced_and_cancels_later_stages(monkeypatch):
         "verification": StageOutcome.failed(
             "verification", "build failed", {"record_build_stats": False}
         ),
-        "timing": StageOutcome.cancelled("timing", {"iterations": 3, "warmup": 2}),
+        "timing": StageOutcome.cancelled(
+            "timing", {"iterations": 3, "warmup": 2}
+        ),
     }
     assert outcome.last_artifact is None
     assert isinstance(outcome.exception, RuntimeError)
@@ -789,10 +792,17 @@ def test_stages_record_resource_usage_and_noop_verifies(monkeypatch, record_buil
         pytest.param(False, False, False, id="time-after-failure"),
     ],
 )
+@pytest.mark.parametrize("kernel_timing", [True, False])
 def test_execute_orchestrates_verification_and_timing_stages(
-    monkeypatch, has_auto_init, verified, short_circuit
+    monkeypatch, has_auto_init, verified, short_circuit, kernel_timing
 ):
     mod = _reload_executor_module(monkeypatch)
+    if not kernel_timing:
+        def unexpected_profiler(*args):
+            pytest.fail("Untimed replay must not initialize or use the internal profiler")
+
+        monkeypatch.setattr(replay_stages, "init_profiler", unexpected_profiler)
+        monkeypatch.setattr(replay_stages, "GpuKernelTimer", unexpected_profiler)
 
     class Snapshot(FakeSnapshot):
         def __eq__(self, other):
@@ -831,23 +841,33 @@ def test_execute_orchestrates_verification_and_timing_stages(
         record_id="rid",
         device_id=3,
         stage_chain=replay_stages.default_stage_chain(
-            iterations=3, short_circuit=short_circuit
+            iterations=3, short_circuit=short_circuit, kernel_timing=kernel_timing
         ),
     ) as executor:
         outcome = executor.execute(mod.ExperimentConfiguration(), ir)
 
     assert outcome.result.gpu_id == 3
+    assert list(outcome.result.stages) == ["verification", "timing" if kernel_timing else "launch"]
+    stage_kind = "timing" if kernel_timing else "launch"
+    stage_config = {"iterations": 3, "warmup": 2} if kernel_timing else {"launches": 5}
     timed = verified or not short_circuit
     assert outcome.result.chain_config == {"short_circuit": short_circuit}
     assert outcome.result.stages["verification"].config == {"record_build_stats": False}
     assert outcome.result.stages["verification"].result.verified is verified
-    assert (outcome.result.stages["timing"].status is StageStatus.COMPLETED) is timed
+    assert (outcome.result.stages[stage_kind].status is StageStatus.COMPLETED) is timed
     if not timed:
-        assert outcome.result.stages["timing"] == StageOutcome.cancelled(
-            "timing", {"iterations": 3, "warmup": 2}
+        assert outcome.result.stages[stage_kind] == StageOutcome.cancelled(
+            stage_kind, stage_config
         )
     else:
-        assert outcome.result.stages["timing"].config == {"iterations": 3, "warmup": 2}
+        assert outcome.result.stages[stage_kind].config == stage_config
+        timing = outcome.result.stages[stage_kind].result
+        if kernel_timing:
+            assert timing.exec_time == [2, 3, 4]
+        else:
+            assert type(timing) is LaunchResult
+            assert "exec_time" not in timing.to_dict()
+        assert timing.reg_usage == device_func.reg_usage
     assert len(builds) == (2 if has_auto_init and timed else 1)
 
     verification_ir, verification_buffer = builds[0]
@@ -857,7 +877,7 @@ def test_execute_orchestrates_verification_and_timing_stages(
     if timed:
         timing_ir, timing_buffer = builds[-1]
         assert '!"auto-init"' not in str(timing_ir)
-        assert outcome.result.stages["timing"].result.build.obj_size == timing_buffer.get_size()
+        assert outcome.result.stages[stage_kind].result.build.obj_size == timing_buffer.get_size()
         expected_loads.append(timing_buffer)
         expected_launches.append(5)
     assert loaded == expected_loads

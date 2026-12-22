@@ -224,6 +224,7 @@ When omitted, all values default to those recorded during execution.
 | Option                | Description                                                           |
 | --------------------- | --------------------------------------------------------------------- |
 | `--iterations`, `-it` | Number of iterations to execute the kernel for statistical evaluation |
+| `--kernel-timing {on,off}` | Internal GPU timing (default: `on`); use `off` with an external profiler |
 
 
 ### Examples
