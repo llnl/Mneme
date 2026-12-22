@@ -10,7 +10,10 @@ then
     return 1
 fi
 
-ml load cmake/3.30
+# CUDA 13 needs CMake 3.31.8 or newer, which has no module, so use the one on PATH.
+if [ "${CUDA_VERSION%%.*}" -lt 13 ]; then
+    ml load cmake/3.30
+fi
 
 # Developer knobs.
 MNEME_ENABLE_TESTS=${MNEME_ENABLE_TESTS:-Off}

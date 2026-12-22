@@ -105,8 +105,7 @@ build_spdlog() {
 
 if [[ "$SYS_TYPE" == "toss_4_x86_64_ib" ]]; then
   unset CUDA_VISIBLE_DEVICES
-  ml load cmake/3.30
-  ml load cuda/12.2.2
+  ml load cuda/${MNEME_CI_CUDA_VERSION}
   PYTHON_VERSION=3.12
 
 # Install Clang/LLVM through conda.

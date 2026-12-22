@@ -79,12 +79,7 @@ set(MNEME_LINK_SHARED_LLVM "AUTO" CACHE STRING "Link with the LLVM shared librar
 
 
 if(MNEME_ENABLE_CUDA)
-  find_package(CUDAToolkit REQUIRED)
-  # cmake's native arch detection doesn't work with Clang as the CUDA compiler until 3.28.2
-  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(CMAKE_CUDA_ARCHITECTURES "native" CACHE STRING "CUDA architectures to build for")
-  endif()
-  enable_language(CUDA)
+  include(cmake/SetupCUDA.cmake)
   find_library(MNEME_NVPTXCOMPILER_LIBRARY
     NAMES nvptxcompiler_static libnvptxcompiler_static nvptxcompiler
     REQUIRED

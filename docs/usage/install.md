@@ -29,8 +29,15 @@ on internal test systems.
 #### NVIDIA Systems
 
 For NVIDIA systems,
-Mneme follows Proteus CI and tests CUDA 12.2.2 with the LLVM versions below.
-Newer CUDA versions may be functional,
+Mneme tests CUDA 12.2.2 and 13.1.1 with the LLVM versions below.
+CUDA 13 requires LLVM 22 or newer,
+and CMake 3.31.8 or newer (4.0.3 or newer in the 4.x series).
+CMake 4.5.1 fails to link relocatable device code with LLVM 22,
+so prefer a 3.31 release.
+CMake cannot link relocatable device code (`CUDA_SEPARABLE_COMPILATION`) with Clang and CUDA 13,
+because it passes `fatbinary` an option that CUDA 13 removed.
+Mneme's tests work around this with `tests/fatbinary-cuda13.sh.in`.
+Other CUDA versions may be functional,
 but are not part of the tested matrix.
 
 | CUDA version | LLVM version | Python 3.14 |
@@ -38,6 +45,7 @@ but are not part of the tested matrix.
 | **12.2.2**  | **19.1.7**   | ✅          |
 | **12.2.2**  | **20.1.8**   | ✅          |
 | **12.2.2**  | **22.1.0**   | ✅          |
+| **13.1.1**  | **22.1.0**   | ✅          |
 
 #### Notes
 
@@ -116,7 +124,7 @@ Mneme is currently tested with LLVM **19**, **20**, and **22** as shipped by
 supported ROCm releases 6.4.3, 7.1.1, and 7.2.0 respectively.
 On NVIDIA systems,
 Mneme is tested with CUDA 12.2.2 and LLVM **19.1.7**, **20.1.8**,
-and **22.1.0**.
+and **22.1.0**, and with CUDA 13.1.1 and LLVM **22.1.0**.
 
 !!! note
     Mneme expects the ROCm-provided LLVM toolchain to be used.

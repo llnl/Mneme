@@ -32,6 +32,13 @@ elseif(MNEME_ENABLE_CUDA)
     if(NOT ${CMAKE_CUDA_COMPILER_ID} STREQUAL "Clang")
         message(FATAL_ERROR "JIT is compatible only with Clang CUDA compilation")
     endif()
+
+    if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL 13)
+        set(CUDA_FATBINARY "${CMAKE_CUDA_FATBINARY}")
+        configure_file(fatbinary-cuda13.sh.in fatbinary-cuda13.sh @ONLY
+            FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+        set(CMAKE_CUDA_FATBINARY "${CMAKE_CURRENT_BINARY_DIR}/fatbinary-cuda13.sh")
+    endif()
 endif()
 
 

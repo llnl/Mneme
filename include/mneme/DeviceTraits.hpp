@@ -625,7 +625,11 @@ template <> struct DeviceTraits<DeviceVendors::CUDA> {
       LOG_FATAL("Could not get current CUDA context\nEC:" + EC.value());
 
     if (!Ctx) {
+#if CUDA_VERSION >= 13000
+      EC = DeviceErrorCheck(cuCtxCreate(&Ctx, nullptr, 0, Dev));
+#else
       EC = DeviceErrorCheck(cuCtxCreate(&Ctx, 0, Dev));
+#endif
       if (EC)
         LOG_FATAL("Could not create new context\nEC:" + EC.value());
     }

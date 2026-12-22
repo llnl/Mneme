@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# CMake passes "-im=profile=sm_<arch>,file=<path>" when linking relocatable
+# device code. CUDA 13 removed that option in favor of -image3.
+args=()
+for arg in "$@"; do
+  if [[ "${arg}" =~ ^-im=profile=sm_([0-9]+[af]?),file=(.*)$ ]]; then
+    arg="-image3=kind=elf,sm=${BASH_REMATCH[1]},file=${BASH_REMATCH[2]}"
+  fi
+  args+=("${arg}")
+done
+exec "@CUDA_FATBINARY@" "${args[@]}"
