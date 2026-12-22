@@ -217,11 +217,17 @@ template <> struct DeviceTraits<DeviceVendors::HIP> {
                           const std::string &GlobalName) {
     size_t Size;
     hipDeviceptr_t DevPtr;
-    auto EC = DeviceErrorCheck(
-        hipModuleGetGlobal(&DevPtr, &Size, HipModule, GlobalName.c_str()));
-    if (EC)
-      LOG_FATAL("Could not load global variable '" + GlobalName +
-                "' from device module\n:EC:" + EC.value());
+    auto Result =
+        hipModuleGetGlobal(&DevPtr, &Size, HipModule, GlobalName.c_str());
+    if (Result == hipErrorNotFound) {
+      clearLastError();
+      LOG_DEBUG("Skipping global variable '{}' not found in device module",
+                GlobalName);
+      return std::make_pair(nullptr, 0);
+    }
+    if (Result != hipSuccess)
+      LOG_FATAL("Could not load global variable '{}' from device module: {}",
+                GlobalName, hipGetErrorString(Result));
     return std::make_pair((void *)DevPtr, Size);
   }
 
@@ -660,11 +666,19 @@ template <> struct DeviceTraits<DeviceVendors::CUDA> {
                           const std::string &GlobalName) {
     size_t Size;
     DevicePtr_t DevPtr;
-    auto EC = DeviceErrorCheck(
-        cuModuleGetGlobal(&DevPtr, &Size, cudaModule, GlobalName.c_str()));
-    if (EC)
-      LOG_FATAL("Could not load global variable '" + GlobalName +
-                "' from device module\n:EC:" + EC.value());
+    auto Result =
+        cuModuleGetGlobal(&DevPtr, &Size, cudaModule, GlobalName.c_str());
+    if (Result == CUDA_ERROR_NOT_FOUND) {
+      LOG_DEBUG("Skipping global variable '{}' not found in device module",
+                GlobalName);
+      return std::make_pair(nullptr, 0);
+    }
+    if (Result != CUDA_SUCCESS) {
+      const char *Desc = nullptr;
+      cuGetErrorString(Result, &Desc);
+      LOG_FATAL("Could not load global variable '{}' from device module: {} ({})",
+                GlobalName, Desc ? Desc : "Unknown CUDA error", int(Result));
+    }
     return std::make_pair((void *)DevPtr, Size);
   }
 

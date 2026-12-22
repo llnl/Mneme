@@ -28,6 +28,8 @@
 namespace mneme {
 
 struct ReplayGlobalVar {
+  // Resolved anew for each replay module. Null when the symbol is absent.
+  void *ReplayAddr = nullptr;
   void *HostAddr;
   void *DevAddr;
   uint64_t VarSize;
@@ -45,13 +47,14 @@ struct ReplayGlobalVar {
   ReplayGlobalVar &operator=(const ReplayGlobalVar &) = delete;
 
   ReplayGlobalVar(ReplayGlobalVar &&Other)
-      : HostAddr(Other.HostAddr), DevAddr(Other.DevAddr),
-        VarSize(Other.VarSize) {
+      : ReplayAddr(Other.ReplayAddr), HostAddr(Other.HostAddr),
+        DevAddr(Other.DevAddr), VarSize(Other.VarSize) {
     Other.HostAddr = nullptr;
   }
 
   ReplayGlobalVar &operator=(ReplayGlobalVar &&Other) {
     if (this != &Other) {
+      this->ReplayAddr = Other.ReplayAddr;
       this->HostAddr = Other.HostAddr;
       this->DevAddr = Other.DevAddr;
       this->VarSize = Other.VarSize;

@@ -173,8 +173,8 @@ def test_replay_chunked_allocations(
     assert out["Result"]["stages"]["verification"]["result"]["verified"], "Replay of chunked allocations not verified"
 
 
-@pytest.mark.parametrize("passes", ["default<O0>", "default<O3>"])
-def test_replay_device_globals(build_device_globals_program, passes, tmp_path):
+@pytest.fixture
+def device_globals_recording(build_device_globals_program, tmp_path):
     directory = tmp_path / "records"
     assert mneme_main(
         [
@@ -184,18 +184,36 @@ def test_replay_device_globals(build_device_globals_program, passes, tmp_path):
         ]
     ) == 0
 
-    databases = list(directory.glob("*.json"))
-    assert len(databases) == 1
+    (database,) = directory.glob("*.json")
+    return str(database)
 
-    # Replay aborts the process when it cannot load a recorded global, so run
-    # it outside pytest.
+
+def test_replay_globals_reloaded_per_module(device_globals_recording):
+    from mneme.replay_executor import BaseExecutor
+    from mneme.replay_stages import ReplayExperiment, StageChain, VerificationStage
+
+    verify = VerificationStage()
+    with BaseExecutor(device_globals_recording, stage_chain=StageChain((verify,))) as executor:
+        kernel = executor.kernel_descr
+        config = ExperimentConfiguration(grid=kernel.grid_dim, block=kernel.block_dim)
+        original = executor.link_ir()
+        # Renaming offset leaves the first kernel reading its zero initializer.
+        # The next module must restore the recorded 0.5 using the same prologue.
+        renamed = original.clone()
+        renamed.get_global_variable("offset").name = "unrecorded_offset"
+        assert not verify.execute(ReplayExperiment(executor, config, renamed)).verified
+        assert verify.execute(ReplayExperiment(executor, config, original)).verified
+
+
+@pytest.mark.parametrize("passes", ["default<O0>", "default<O3>"])
+def test_replay_device_globals(device_globals_recording, passes):
     env = {
         key: value
         for key, value in os.environ.items()
         if not key.startswith("MNEME_") and key != "LD_PRELOAD"
     }
     result = subprocess.run(
-        [sys.executable, "-m", "mneme.cli", "replay", "-rdb", str(databases[0]), passes],
+        [sys.executable, "-m", "mneme.cli", "replay", "-rdb", device_globals_recording, passes],
         env=env,
         capture_output=True,
         text=True,
