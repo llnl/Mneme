@@ -47,6 +47,47 @@ field reference and end-to-end examples.
 
 ---
 
+## Experimental source manifests
+
+Enable capture for an application target at compile time.
+
+```cmake
+add_mneme(my_application CAPTURE_SOURCE)
+```
+
+For builds that use `mneme config`, request `mneme config cflags --capture-source`.
+Both interfaces load the Mneme frontend and LLVM pass from the same plugin.
+Use the Clang installation that Mneme was built against.
+
+Clang collects the manifest during the original device compilation. Each
+kernel definition in a translation unit references the same `!mneme.source`
+metadata node. Proteus embeds it in the bitcode and Mneme preserves it in
+`RecordedIR_*.bc`. You can inspect it with `llvm-dis`.
+
+The node contains a JSON string with the following version 1 fields.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Manifest format version |
+| `main`, `cwd` | Main input and compilation directory used to resolve relative paths |
+| `compiler`, `triple`, `arch` | Clang version, device target triple and target CPU |
+| `cc1` | Clang frontend arguments as an array, including `-cc1` |
+| `loaded` | Source buffers with `path`, byte `size` and lowercase `sha256` |
+| `known_not_loaded` | Other paths known to Clang's file manager, including possible include probes |
+
+For a RAJA launch, the manifest can include both the application header
+containing the lambda and the library header containing the kernel. It
+describes the whole translation unit and does not identify the lambda's
+source range. Keep the original files available. Capture stores hashes
+and paths without copying file contents, and works independently of
+`mneme record --copy-source`.
+
+Capture is off by default. Enabling it increases bitcode size and can
+change Proteus hashes. Treat binaries and recordings as build artifacts
+that expose paths and compiler arguments, including macro definitions.
+
+---
+
 ## Snapshot file format (`mneme/MnemeSnapshotFormat.hpp`)
 
 Prologue and epilogue snapshots use the same container. The container has

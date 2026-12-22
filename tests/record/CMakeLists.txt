@@ -1,7 +1,7 @@
 # The first argument is the executable to generate, the second arguments is the
 # source file with checks. Any following arguments are other source files
 # (without checks) to compile for generating the executable.
-function(CREATE_GPU_TEST exe check_source)
+function(BUILD_GPU_TEST exe check_source)
   add_executable(${exe} ${check_source} ${ARGN})
   if (MNEME_ENABLE_HIP)
     set_source_files_properties(${check_source} ${ARGN} PROPERTIES LANGUAGE HIP) 
@@ -15,6 +15,10 @@ function(CREATE_GPU_TEST exe check_source)
   target_include_directories(${exe} PRIVATE ${CMAKE_SOURCE_DIR}/include/)
 
   add_dependencies(${exe} record)
+endfunction()
+
+function(CREATE_GPU_TEST exe check_source)
+  BUILD_GPU_TEST(${exe} ${check_source} ${ARGN})
   add_mneme(${exe})
 
 add_test(NAME ${exe} COMMAND ${LIT} -a -vv -DFILECHECK=${FILECHECK} -D ext='' -D RR=${RECORD_READ_JSON} -D CHECK_TIMING=${CHECK_TIMING} ${check_source})
@@ -163,3 +167,12 @@ CREATE_RDC_GPU_TEST(test_source_file test_source_file.cpp)
 CREATE_GPU_TEST(test_source_file_no_debug test_source_file_no_debug.cpp)
 # Disable debug info to check that the missing-line-table warning prints.
 target_compile_options(test_source_file_no_debug PRIVATE -g0)
+
+BUILD_GPU_TEST(test_source_capture test_source_file.cpp)
+add_mneme(test_source_capture CAPTURE_SOURCE)
+add_dependencies(test_source_capture test_source_file)
+add_test(NAME test_source_capture
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_source_capture.py
+          ${LLVM_INSTALL_DIR}/bin/llvm-dis $<TARGET_FILE:record>
+          $<TARGET_FILE:test_source_file> $<TARGET_FILE:test_source_capture>)
+set_tests_properties(test_source_capture PROPERTIES LABELS "MnemeRecord::Link")

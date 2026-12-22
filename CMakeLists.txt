@@ -155,6 +155,7 @@ else()
 endif()
 
 add_subdirectory(src)
+add_subdirectory(src/source_capture)
 
 if(MNEME_ENABLE_TESTS)
   enable_testing()
@@ -172,7 +173,7 @@ write_basic_package_version_file(
   VERSION ${PROJECT_VERSION}
   COMPATIBILITY AnyNewerVersion)
 
-set(_mneme_targets mnemert record mneme_dispatch_tracer)
+set(_mneme_targets mnemert record mneme_dispatch_tracer MnemeSourceCapture)
 if(MNEME_ENABLE_PYTHON)
   list(APPEND _mneme_targets mneme_profile mneme MnemePassPlugin)
 endif()
