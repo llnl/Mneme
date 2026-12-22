@@ -9,7 +9,7 @@ import tempfile
 from check_source_capture import read_manifest
 
 
-def check_compiler(compiler, plugin, cwd):
+def check_compiler(compiler, plugin, cwd, expect_compression):
     (cwd / "sub").mkdir()
     (cwd / "loaded.h").write_text("#pragma once\n")
     (cwd / "probe.h").touch()
@@ -37,7 +37,9 @@ def check_compiler(compiler, plugin, cwd):
 
     def compile_manifest():
         subprocess.run(command, cwd=cwd, check=True)
-        return read_manifest((cwd / "test.ll").read_text(), "kernel")
+        return read_manifest(
+            (cwd / "test.ll").read_text(), "kernel", expect_compression=expect_compression
+        )
 
     manifest = compile_manifest()
     assert "-o" not in manifest["cc1"]
@@ -59,5 +61,8 @@ def check_compiler(compiler, plugin, cwd):
 
 
 if __name__ == "__main__":
+    expect_compression = bool(int(sys.argv[3])) if len(sys.argv) > 3 else None
     with tempfile.TemporaryDirectory() as directory:
-        check_compiler(*sys.argv[1:], Path(directory).resolve())
+        check_compiler(
+            sys.argv[1], sys.argv[2], Path(directory).resolve(), expect_compression
+        )

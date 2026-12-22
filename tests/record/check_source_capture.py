@@ -8,9 +8,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import zlib
 
 
-def read_manifest(ir, kernel):
+def read_manifest(ir, kernel, *, expect_compression=None):
     definition = next(
         line
         for line in ir.splitlines()
@@ -28,6 +29,13 @@ def read_manifest(ir, kernel):
         lambda m: b"\\" if m[1] == b"\\" else bytes.fromhex(m[1].decode()),
         encoded,
     )
+    compressed = not data.startswith(b"{")
+    if expect_compression is not None:
+        assert compressed == expect_compression
+    if compressed:
+        decoded = zlib.decompress(data)
+        assert len(decoded) > len(data)
+        data = decoded
     return json.loads(data)
 
 

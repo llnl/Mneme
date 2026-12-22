@@ -14,6 +14,7 @@
 #else
 #include "llvm/Passes/PassPlugin.h"
 #endif
+#include "llvm/Support/Compression.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/VirtualFileSystem.h"
@@ -170,8 +171,19 @@ public:
       return llvm::PreservedAnalyses::all();
     }
 
+    // Keep a single binary-safe MDString per translation unit. A zlib stream
+    // cannot start with '{', so readers can also recognize plain JSON from
+    // older recordings and builds without zlib.
+    llvm::SmallVector<uint8_t> Compressed;
+    llvm::StringRef Payload = Manifest;
+    if (llvm::compression::zlib::isAvailable()) {
+      llvm::compression::zlib::compress(llvm::arrayRefFromStringRef(Manifest),
+                                        Compressed);
+      Payload = llvm::toStringRef(Compressed);
+    }
+
     auto *Source =
-        llvm::MDNode::get(Context, llvm::MDString::get(Context, Manifest));
+        llvm::MDNode::get(Context, llvm::MDString::get(Context, Payload));
     for (auto *Kernel : Kernels)
       Kernel->setMetadata("mneme.source", Source);
     return llvm::PreservedAnalyses::all();

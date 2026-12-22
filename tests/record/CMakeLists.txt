@@ -180,6 +180,7 @@ set_tests_properties(test_source_capture PROPERTIES LABELS "MnemeRecord::Link")
 if(MNEME_ENABLE_HIP)
   add_test(NAME test_source_capture_compiler
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_source_compiler.py
-            ${CMAKE_HIP_COMPILER} $<TARGET_FILE:MnemeSourceCapture>)
+            ${CMAKE_HIP_COMPILER} $<TARGET_FILE:MnemeSourceCapture>
+            $<BOOL:${LLVM_ENABLE_ZLIB}>)
   set_tests_properties(test_source_capture_compiler PROPERTIES LABELS "MnemeRecord::Link")
 endif()
