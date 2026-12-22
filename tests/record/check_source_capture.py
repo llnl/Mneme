@@ -41,7 +41,7 @@ def check_manifest(manifest):
     assert manifest["cc1"][0] == "-cc1"
     assert manifest["triple"] in manifest["cc1"]
     assert manifest["arch"] in manifest["cc1"]
-    files = {(cwd / f["path"]).resolve(): f for f in manifest["loaded"]}
+    files = {(cwd / f["path"]).resolve(): f for f in manifest["files"]}
     for path in (source, source.parents[2] / "include/mneme/DeviceTraits.hpp"):
         contents = path.read_bytes()
         assert files[path]["size"] == len(contents)

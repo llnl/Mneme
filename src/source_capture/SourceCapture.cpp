@@ -54,7 +54,7 @@ public:
 
     // SourceManager's iteration order depends on pointer values. Keying this
     // map by path keeps the serialized file order independent of allocation order.
-    std::map<llvm::StringRef, llvm::json::Object> Files;
+    std::map<llvm::StringRef, llvm::json::Object> FilesByPath;
     for (auto It = SM.fileinfo_begin(); It != SM.fileinfo_end(); ++It) {
       auto Path = It->first.getName();
       auto Buffer = It->second->getBufferOrNone(SM.getDiagnostics(), FM);
@@ -67,7 +67,7 @@ public:
       }
       llvm::SHA256 Hash;
       Hash.update(Buffer->getBuffer());
-      Files[Path] = llvm::json::Object{
+      FilesByPath[Path] = llvm::json::Object{
           {"path", Path},
           {"size", Buffer->getBufferSize()},
           {"sha256", llvm::toHex(Hash.final(), /*LowerCase=*/true)}};
@@ -77,14 +77,16 @@ public:
     // even if the compiler never reads their contents.
     llvm::SmallVector<OptionalFileEntryRef, 0> Known;
     FM.GetUniqueIDMapping(Known);
-    llvm::json::Array KnownOnly;
-    for (auto File : Known)
-      if (File && !SM.hasFileInfo(&File->getFileEntry()))
-        KnownOnly.push_back(File->getName());
+    for (auto File : Known) {
+      if (!File || SM.hasFileInfo(&File->getFileEntry()))
+        continue;
+      auto Path = File->getName();
+      FilesByPath[Path] = llvm::json::Object{{"path", Path}};
+    }
 
-    llvm::json::Array Loaded;
-    for (auto &File : Files)
-      Loaded.push_back(std::move(File.second));
+    llvm::json::Array Files;
+    for (auto &File : FilesByPath)
+      Files.push_back(std::move(File.second));
 
     // Clang chooses a fresh temporary output path for each device build.
     // Including it would change the Proteus bitcode hash on every rebuild.
@@ -101,8 +103,7 @@ public:
                               {"triple", CI.getTarget().getTriple().str()},
                               {"arch", CI.getTargetOpts().CPU},
                               {"cc1", std::move(Args)},
-                              {"loaded", std::move(Loaded)},
-                              {"known_not_loaded", std::move(KnownOnly)}};
+                              {"files", std::move(Files)}};
     llvm::raw_string_ostream OS(Manifest);
     OS << llvm::json::Value(std::move(Source));
   }

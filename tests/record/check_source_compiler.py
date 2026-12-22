@@ -1,5 +1,6 @@
 """Exercise the capture plugin without linking or running a GPU application."""
 
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -41,11 +42,14 @@ def check_compiler(compiler, plugin, cwd):
     manifest = compile_manifest()
     assert "-o" not in manifest["cc1"]
     assert compile_manifest() == manifest
-    loaded = {(cwd / f["path"]).resolve() for f in manifest["loaded"]}
-    known = {(cwd / path).resolve() for path in manifest["known_not_loaded"]}
-    assert cwd / "loaded.h" in loaded
-    assert cwd / "probe.h" in known
-    assert loaded.isdisjoint(known)
+    entries = manifest["files"]
+    files = {(cwd / f["path"]).resolve(): f for f in entries}
+    assert len(files) == len(entries)
+    assert set(files[cwd / "probe.h"]) == {"path"}
+    for path in (cwd / "loaded.h", cwd / "test.hip"):
+        contents = path.read_bytes()
+        assert files[path]["size"] == len(contents)
+        assert files[path]["sha256"] == hashlib.sha256(contents).hexdigest()
 
     result = subprocess.run(
         [*command, "-save-temps"], cwd=cwd, capture_output=True, text=True
