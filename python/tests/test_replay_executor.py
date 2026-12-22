@@ -12,6 +12,7 @@ import pytest
 from mneme import replay_stages
 from mneme.mneme_types import (
     BuildStats,
+    LaunchResult,
     StageOutcome,
     StageStatus,
     TimingResult,
@@ -864,7 +865,7 @@ def test_execute_orchestrates_verification_and_timing_stages(
         if kernel_timing:
             assert timing.exec_time == [2, 3, 4]
         else:
-            assert type(timing) is replay_stages.LaunchResult
+            assert type(timing) is LaunchResult
             assert "exec_time" not in timing.to_dict()
         assert timing.reg_usage == device_func.reg_usage
     assert len(builds) == (2 if has_auto_init and timed else 1)

@@ -103,7 +103,7 @@ class BuildArtifact:
     stats: BuildStats
 
 
-class LaunchResult:
+class LaunchHandle:
     """Access live replay memory for the lifetime of the open executor."""
 
     def __init__(self, prologue):
@@ -135,7 +135,7 @@ class LoadedKernel:
         self._prologue = prologue
         self._epilogue = epilogue
 
-    def launch(self, launches: int) -> LaunchResult:
+    def launch(self, launches: int) -> LaunchHandle:
         """Restore and launch repeatedly, then return a handle to live memory."""
         if launches < 1:
             raise ValueError("Expected at least one launch")
@@ -147,7 +147,7 @@ class LoadedKernel:
             self._config.shared_mem,
             launches,
         )
-        return LaunchResult(self._prologue)
+        return LaunchHandle(self._prologue)
 
     @property
     def reg_usage(self) -> int:
