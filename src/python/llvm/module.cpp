@@ -170,6 +170,31 @@ LLVMPY_SetModuleName(LLVMModuleRef M, const char *Name) {
   llvm::unwrap(M)->setModuleIdentifier(Name);
 }
 
+// The returned bytes belong to the module and may contain embedded NULs.
+// Missing metadata is normal for recordings made without source capture.
+API_EXPORT(bool)
+LLVMPY_GetSourceManifest(LLVMModuleRef M, const char *Name, const char **Data,
+                         size_t *Size) {
+  *Data = nullptr;
+  *Size = 0;
+  auto *F = llvm::unwrap(M)->getFunction(Name);
+  if (!F || F->isDeclaration())
+    return true;
+  auto *Node = F->getMetadata("mneme.source");
+  if (!Node)
+    return true;
+  if (Node->getNumOperands() != 1)
+    return false;
+  auto *Payload =
+      llvm::dyn_cast_or_null<llvm::MDString>(Node->getOperand(0).get());
+  if (!Payload)
+    return false;
+  auto Bytes = Payload->getString();
+  *Data = Bytes.data();
+  *Size = Bytes.size();
+  return true;
+}
+
 API_EXPORT(LLVMValueRef)
 LLVMPY_GetNamedFunction(LLVMModuleRef M, const char *Name) {
   return LLVMGetNamedFunction(M, Name);

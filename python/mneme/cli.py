@@ -12,6 +12,7 @@ from mneme.commands import (
     Clean,
     Config,
     Copy,
+    ExportTree,
     Replay,
     Move,
     Record,
@@ -68,6 +69,9 @@ def main(argv=None):
         "tune", parents=[], help="Tune a recorded kernel"
     )
 
+    ExportTree.set_cli_args(
+        subparsers.add_parser("export-tree", help="Export a recorded kernel's source tree")
+    )
     Replay.set_cli_args(p_exec)
     Clean.set_cli_args(p_clean)
     Copy.set_cli_args(p_copy)

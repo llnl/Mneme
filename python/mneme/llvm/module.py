@@ -3,6 +3,7 @@ from ctypes import (
     byref,
     c_bool,
     c_char_p,
+    c_void_p,
     c_size_t,
     create_string_buffer,
     string_at,
@@ -64,6 +65,16 @@ class ModuleRef(ffi.ObjectRef):
 
     def _dispose(self):
         self._capi.LLVMPY_DisposeModule(self)
+
+    def source_manifest_bytes(self, name):
+        """Copy a kernel's raw mneme.source payload while this module is alive."""
+        data = c_void_p()
+        size = c_size_t()
+        if not ffi.lib.LLVMPY_GetSourceManifest(
+            self, _encode_string(name), byref(data), byref(size)
+        ):
+            raise ValueError(f"Malformed mneme.source metadata on {name}")
+        return string_at(data, size.value) if data.value is not None else None
 
     def get_function(self, name):
         """
@@ -310,6 +321,14 @@ ffi.lib.LLVMPY_ParseBitcode.restype = ffi.LLVMModuleRef
 ffi.lib.LLVMPY_DisposeModule.argtypes = [ffi.LLVMModuleRef]
 
 ffi.lib.LLVMPY_PrintModuleToString.argtypes = [ffi.LLVMModuleRef, POINTER(c_char_p)]
+
+ffi.lib.LLVMPY_GetSourceManifest.argtypes = [
+    ffi.LLVMModuleRef,
+    c_char_p,
+    POINTER(c_void_p),
+    POINTER(c_size_t),
+]
+ffi.lib.LLVMPY_GetSourceManifest.restype = c_bool
 
 ffi.lib.LLVMPY_GetNamedFunction.argtypes = [ffi.LLVMModuleRef, c_char_p]
 ffi.lib.LLVMPY_GetNamedFunction.restype = ffi.LLVMValueRef

@@ -150,6 +150,38 @@ To override the default, pass `--record-ranks`:
     launches that will be recorded.  See
     [Usage → Verification](verification.md) for details.
 
+## mneme export-tree
+
+```bash
+mneme export-tree recording.json -o exported/
+```
+
+Export the device translation unit that defines the recorded kernel.
+Enable source capture at build time with `add_mneme(target CAPTURE_SOURCE)`
+or `mneme config cflags --capture-source`, then record the application.
+
+The recording embeds a manifest in LLVM bitcode. Export reads the original
+files, so run this command where the build paths are accessible. Only use
+trusted recordings. The manifest can reference system headers and other
+files outside the project.
+
+The output directory must be new. It contains the decoded `manifest.json`
+and an editable copy of the files under `files/`. For example, a main file
+`t.hip` compiled in `/work/app` appears at `exported/files/work/app/t.hip`.
+Mneme checks each loaded file's size and SHA-256 before copying it. For a
+path that Clang only probed with a check such as `__has_include`, Mneme
+verifies that the file exists and creates an empty placeholder. Export
+fails if a required file is missing or a loaded file has changed.
+
+To inspect the manifest without accessing the original sources, use Python.
+
+```python
+from mneme.recorded_execution import RecordedExecution
+
+recording = RecordedExecution.from_json("recording.json")
+manifest = recording.source_manifest()  # None if capture was disabled
+```
+
 ## mneme replay
 
 ```bash
