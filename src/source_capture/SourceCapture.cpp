@@ -22,6 +22,7 @@
 #else
 #include "llvm/Passes/PassPlugin.h"
 #endif
+#include "llvm/Support/Compression.h"
 #include "llvm/Support/JSON.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SHA256.h"
@@ -249,8 +250,20 @@ public:
       return llvm::PreservedAnalyses::all();
     }
 
+    // Store either plain JSON or zlib-compressed JSON in !mneme.source.
+    // Our JSON always starts with '{', which can never start a zlib stream.
+    // Readers can parse the JSON directly if they see '{' as the first byte.
+    // Otherwise, they must decompress the payload before parsing it.
+    llvm::SmallVector<uint8_t> Compressed;
+    llvm::StringRef Payload = Manifest;
+    if (llvm::compression::zlib::isAvailable()) {
+      llvm::compression::zlib::compress(llvm::arrayRefFromStringRef(Manifest),
+                                        Compressed);
+      Payload = llvm::toStringRef(Compressed);
+    }
+
     auto *Source =
-        llvm::MDNode::get(Context, llvm::MDString::get(Context, Manifest));
+        llvm::MDNode::get(Context, llvm::MDString::get(Context, Payload));
     for (auto *Kernel : Kernels)
       Kernel->setMetadata("mneme.source", Source);
     return llvm::PreservedAnalyses::all();
