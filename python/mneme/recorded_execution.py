@@ -33,6 +33,8 @@ from typing import Dict, List, Optional
 
 from .state_loader import DEFAULT_BUFFER_SIZE, buffer_bytes
 from .llvm import ffi
+from .llvm.module import parse_bitcode
+from .source_manifest import decode_manifest
 from .mneme_types import dim3
 from .proteus import jit
 
@@ -658,6 +660,19 @@ class RecordedExecution:
         )
 
         return self._link_mod
+
+    def source_manifest(self) -> Optional[dict]:
+        """Read the kernel's source manifest without accessing the source tree.
+
+        Return None if source capture was disabled. Raise ValueError for
+        malformed metadata or an unsupported manifest version.
+        """
+        for filename in self.llvm_files:
+            with parse_bitcode(Path(filename).read_bytes()) as module:
+                payload = module.source_manifest_bytes(self.kernel_name)
+                if payload is not None:
+                    return decode_manifest(payload)
+        return None
 
     def kernel_source(self) -> Optional[KernelSource]:
         """

@@ -32,6 +32,7 @@ from pathlib import Path
 from mneme.llvm import utils
 from mneme.mneme_logging import logger
 from mneme.mneme_types import ExperimentConfiguration, dim3
+from mneme.source_manifest import export_recordings
 from mneme.state_loader import add_buffer_size_arg
 from mneme.pass_plugins import add_pass_plugin_args
 from mneme.proteus import jit
@@ -127,6 +128,28 @@ class Clean:
         for fn in mneme_db_files:
             if fn.exists():
                 fn.unlink()
+        return 0
+
+
+class ExportTree:
+    @staticmethod
+    def set_cli_args(parser):
+        parser.add_argument("directory", type=Path, help="Mneme recording directory")
+        parser.add_argument(
+            "-o",
+            "--output",
+            type=Path,
+            help="New output directory (default: <directory>/sources)",
+        )
+        parser.set_defaults(func=ExportTree.run)
+
+    @staticmethod
+    def run(args, verbosity):
+        try:
+            export_recordings(args.directory, args.output or args.directory / "sources")
+        except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+            print(f"mneme export-tree: {exc}", file=sys.stderr)
+            return 1
         return 0
 
 

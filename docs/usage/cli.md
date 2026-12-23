@@ -150,6 +150,57 @@ To override the default, pass `--record-ranks`:
     launches that will be recorded.  See
     [Usage → Verification](verification.md) for details.
 
+## mneme export-tree
+
+```bash
+mneme export-tree record-db/
+mneme export-tree record-db/ -o another-directory/
+```
+
+Export a shared reference tree for all kernels in a recording directory.
+Enable source capture at build time with `add_mneme(target CAPTURE_SOURCE)`
+or `mneme config cflags --capture-source`, then record the application.
+
+Mneme reads the top-level `<static-hash>.json` databases and extracts the
+source manifests from their LLVM bitcode. Run the command where the original
+build paths are accessible. Only use trusted recordings, since manifests can
+reference system headers and other files outside the project.
+
+By default, Mneme creates `sources/` in the recording directory. Use `-o`
+or `--output` to choose another location. The destination must be new.
+For example, two kernels compiled from `/work/app/t.hip` share one copy
+of the source and its headers.
+
+```text
+record-db/sources/
+├── manifests/
+│   ├── 123.json
+│   └── 456.json
+└── files/
+    └── work/app/
+        ├── t.hip
+        └── a.h
+```
+
+Each manifest keeps its original paths. Mneme checks each loaded file's
+size and SHA-256 before copying it. If every reference to a file is a
+path-only probe (for example, from `__has_include`), Mneme copies its
+current contents without verification. Export fails if a kernel lacks a
+manifest, a file is missing, a loaded file has changed, or two manifests
+disagree about a file's contents.
+
+For parallel tuning, make a separate working copy for each experiment
+before editing files.
+
+To inspect the manifest without accessing the original sources, use Python.
+
+```python
+from mneme.recorded_execution import RecordedExecution
+
+recording = RecordedExecution.from_json("record-db/123.json")
+manifest = recording.source_manifest()  # None if capture was disabled
+```
+
 ## mneme replay
 
 ```bash
