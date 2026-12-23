@@ -17,6 +17,8 @@ from mneme.commands import Config  # adjust import if needed
 def fake_cfg(tmp_path):
     """Create a fake config.json and return its contents."""
     cfg = {
+        "libdir": "@PREFIX@/lib64",
+        "cflags": "-fno-discard-value-names",
         "cc": "/usr/bin/clang",
         "cxx": "/usr/bin/clang++",
         "ldflags": ["-L/usr/lib", "-lmneme"],
@@ -38,18 +40,8 @@ def config_parser(fake_cfg, monkeypatch):
     This prevents the test from depending on real installation layout.
     """
 
-    cfg, cfg_file = fake_cfg
-
-    # Monkeypatch the location of the config file in commands.Config.set_cli_args
-    def fake_set_cli_args(parser):
-        # Directly load our fake config instead of the real file on disk
-        with open(cfg_file) as fd:
-            cfg_data = json.load(fd)
-        parser.add_argument("key", choices=list(cfg_data.keys()))
-        parser.set_defaults(func=Config.run, mneme_config=cfg_data)
-
-    monkeypatch.setattr(Config, "set_cli_args", fake_set_cli_args)
-
+    _, cfg_file = fake_cfg
+    monkeypatch.setattr(commands.utils, "get_config_file", lambda: cfg_file)
     parser = argparse.ArgumentParser(prog="mneme config")
     Config.set_cli_args(parser)
     return parser
@@ -76,6 +68,27 @@ def test_config_prints_list_values_space_separated(config_parser, capsys):
 
     captured = capsys.readouterr().out.strip()
     assert captured == "-L/usr/lib -lmneme"
+
+
+def test_capture_source_is_opt_in(config_parser, fake_cfg, capsys):
+    args = config_parser.parse_args(["cflags"])
+    Config.run(args, verbosity=None)
+    assert capsys.readouterr().out.strip() == "-fno-discard-value-names"
+
+    args = config_parser.parse_args(["cflags", "--capture-source"])
+    Config.run(args, verbosity=None)
+    plugin = fake_cfg[1].parent / "lib64/libMnemeSourceCapture.so"
+    assert capsys.readouterr().out.split() == [
+        "-fno-discard-value-names",
+        f"-fplugin={plugin}",
+        f"-fpass-plugin={plugin}",
+    ]
+
+
+def test_capture_source_requires_cflags(config_parser):
+    args = config_parser.parse_args(["ldflags", "--capture-source"])
+    with pytest.raises(SystemExit):
+        Config.run(args, verbosity=None)
 
 
 def test_config_unknown_key_raises(monkeypatch, tmp_path):

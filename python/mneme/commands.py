@@ -532,7 +532,12 @@ class Config:
                 cfg[k] = v.replace("@PREFIX@", runtime_prefix)
 
         parser.add_argument("key", choices=list(cfg.keys()), help="Config key to query")
-        parser.set_defaults(func=Config.run, mneme_config=cfg)
+        parser.add_argument(
+            "--capture-source",
+            action="store_true",
+            help="Include the experimental source manifest plugin in cflags",
+        )
+        parser.set_defaults(func=Config.run, mneme_config=cfg, config_parser=parser)
 
     @staticmethod
     def run(args, verbosity):
@@ -545,6 +550,11 @@ class Config:
             )
 
         value = cfg[key]
+        if args.capture_source:
+            if key != "cflags":
+                args.config_parser.error("--capture-source requires the cflags key")
+            plugin = Path(cfg["libdir"]) / "libMnemeSourceCapture.so"
+            value += f" -fplugin={plugin} -fpass-plugin={plugin}"
 
         # Pretty print lists as space-separated, like llvm-config
         if isinstance(value, list):
