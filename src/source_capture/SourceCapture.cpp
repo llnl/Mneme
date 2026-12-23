@@ -3,7 +3,11 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Basic/Version.h"
+#if CLANG_VERSION_MAJOR >= 22
+#include "clang/Options/Options.h"
+#else
 #include "clang/Driver/Options.h"
+#endif
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
 #include "llvm/ADT/SmallString.h"
@@ -56,9 +60,15 @@ llvm::StringSet<> sourceDirectories(const CompilerInstance &CI,
   for (const auto &Arg : CI.getCodeGenOpts().CommandLineArgs)
     Args.push_back(Arg.c_str());
 
-  using namespace driver::options;
+  // Clang 22 moved the option table out of clang::driver.
+#if CLANG_VERSION_MAJOR >= 22
+  using namespace clang::options;
+#else
+  using namespace clang::driver::options;
+  using clang::driver::getDriverOptTable;
+#endif
   unsigned MissingIndex, MissingCount;
-  auto Parsed = driver::getDriverOptTable().ParseArgs(
+  auto Parsed = getDriverOptTable().ParseArgs(
       Args, MissingIndex, MissingCount, llvm::opt::Visibility(CC1Option));
   for (auto *Arg : Parsed.filtered(OPT_I, OPT_isystem, OPT_iquote))
     Directories.insert(absolutePath(Arg->getValue(), Cwd));
