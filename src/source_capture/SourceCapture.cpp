@@ -3,11 +3,15 @@
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Basic/Version.h"
+#include "clang/Driver/Options.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Option/ArgList.h"
 #include "llvm/Passes/PassBuilder.h"
 #ifdef MNEME_LLVM_HAS_PLUGINS_PASSPLUGIN
 #include "llvm/Plugins/PassPlugin.h"
@@ -15,6 +19,7 @@
 #include "llvm/Passes/PassPlugin.h"
 #endif
 #include "llvm/Support/JSON.h"
+#include "llvm/Support/Path.h"
 #include "llvm/Support/SHA256.h"
 #include "llvm/Support/VirtualFileSystem.h"
 
@@ -28,6 +33,36 @@ namespace {
 // Clang calls the frontend consumer and the LLVM pipeline on the same
 // thread. Clear the manifest even when compilation ends before codegen.
 thread_local std::string Manifest;
+
+llvm::SmallString<256> absolutePath(llvm::StringRef Path, llvm::StringRef Cwd) {
+  llvm::SmallString<256> Result(Path);
+  if (llvm::sys::path::is_relative(Path)) {
+    Result = Cwd;
+    llvm::sys::path::append(Result, Path);
+  }
+  llvm::sys::path::remove_dots(Result, true);
+  return Result;
+}
+
+llvm::StringSet<> sourceDirectories(const CompilerInstance &CI,
+                                    llvm::StringRef Main, llvm::StringRef Cwd) {
+  llvm::StringSet<> Directories;
+  Directories.insert(llvm::sys::path::parent_path(absolutePath(Main, Cwd)));
+
+  // Regenerating cc1 arguments can turn the driver's -internal-isystem into
+  // -isystem. Only the original arguments distinguish the two.
+  llvm::SmallVector<const char *> Args;
+  for (const auto &Arg : CI.getCodeGenOpts().CommandLineArgs)
+    Args.push_back(Arg.c_str());
+
+  using namespace driver::options;
+  unsigned MissingIndex, MissingCount;
+  auto Parsed = driver::getDriverOptTable().ParseArgs(
+      Args, MissingIndex, MissingCount, llvm::opt::Visibility(CC1Option));
+  for (auto *Arg : Parsed.filtered(OPT_I, OPT_isystem, OPT_iquote))
+    Directories.insert(absolutePath(Arg->getValue(), Cwd));
+  return Directories;
+}
 
 class SourceConsumer : public ASTConsumer {
   CompilerInstance &CI;
@@ -52,11 +87,41 @@ public:
       return;
     }
 
+    auto Directories = sourceDirectories(CI, Main->getName(), *Cwd);
+    auto shouldCapture = [&](FileEntryRef File) {
+      auto Path = File.getName();
+      auto Absolute = absolutePath(Path, *Cwd);
+      // A symlink followed by ".." can move a file across a capture
+      // boundary. Check its identity before deciding whether to keep it.
+      if (Path.contains("..")) {
+        auto Status = CI.getVirtualFileSystem().status(Absolute);
+        if (!Status || Status->getUniqueID() != File.getUniqueID()) {
+          auto &Diagnostics = CI.getDiagnostics();
+          Diagnostics.Report(Diagnostics.getCustomDiagID(
+              DiagnosticsEngine::Error,
+              "Mneme cannot capture '%0' because the normalized path '%1' "
+              "does not resolve to the same file"))
+              << Path << Absolute;
+          return false;
+        }
+      }
+
+      auto Dir = llvm::sys::path::parent_path(Absolute);
+      while (!Dir.empty()) {
+        if (Directories.contains(Dir))
+          return true;
+        Dir = llvm::sys::path::parent_path(Dir);
+      }
+      return false;
+    };
+
     // SourceManager's iteration order depends on pointer values. Keying this
     // map by path keeps the serialized file order independent of allocation order.
     std::map<llvm::StringRef, llvm::json::Object> FilesByPath;
     for (auto It = SM.fileinfo_begin(); It != SM.fileinfo_end(); ++It) {
       auto Path = It->first.getName();
+      if (!shouldCapture(It->first))
+        continue;
       auto Buffer = It->second->getBufferOrNone(SM.getDiagnostics(), FM);
       if (!Buffer) {
         auto &Diagnostics = CI.getDiagnostics();
@@ -81,8 +146,12 @@ public:
       if (!File || SM.hasFileInfo(&File->getFileEntry()))
         continue;
       auto Path = File->getName();
-      FilesByPath[Path] = llvm::json::Object{{"path", Path}};
+      if (shouldCapture(*File))
+        FilesByPath[Path] = llvm::json::Object{{"path", Path}};
     }
+
+    if (CI.getDiagnostics().hasErrorOccurred())
+      return;
 
     llvm::json::Array Files;
     for (auto &File : FilesByPath)
